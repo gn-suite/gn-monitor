@@ -1,0 +1,7 @@
+* text=auto
+*.png binary
+*.ico binary
+driver/*.inf binary
+driver/*.cat binary
+driver/*.dll binary
+driver/*.exe binary

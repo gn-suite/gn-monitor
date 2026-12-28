@@ -1,0 +1,18 @@
+# 개인 정보 / 비밀값
+app/config.json
+*.log
+# 앱 서명 키는 비공개 저장소 gn-suite/gn-monitor-key 에만 둔다. 이 저장소는 공개다
+*.keystore
+*.keystore.pass
+*.jks
+
+# 내려받은 도구와 바이너리
+dl/
+bin/
+scrcpy/
+
+# 빌드 결과
+venv/
+release/
+android/out/
+__pycache__/

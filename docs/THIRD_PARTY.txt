@@ -1,0 +1,10 @@
+GN Monitor 에 들어 있는 다른 프로그램
+
+FFmpeg (bin\ffmpeg.exe)            GNU GPL v3. 별도 프로그램으로 실행한다.
+  https://ffmpeg.org  /  빌드와 소스 안내: https://www.gyan.dev/ffmpeg/builds
+  라이선스: https://www.gnu.org/licenses/gpl-3.0.html
+scrcpy, adb (scrcpy\)               Apache License 2.0 (scrcpy\LICENSE.txt)
+  https://github.com/Genymobile/scrcpy
+Virtual Display Driver (driver\)    https://github.com/VirtualDrivers/Virtual-Display-Driver
+Pretendard (fonts\)                 SIL Open Font License 1.1 (fonts\Pretendard-LICENSE.txt)
+CustomTkinter, Pillow, Python       MIT, MIT-CMU, PSF License

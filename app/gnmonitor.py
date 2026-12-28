@@ -1,0 +1,418 @@
+"""GN Monitor - PC의 마우스/키보드를 안드로이드 기기에서도 쓰고, 보조 모니터로도 쓰기.
+
+방식: 무선 디버깅 / 접근성 / 보조 모니터 중 선택.
+단축키
+  Ctrl+Alt+F12  : PC <-> 태블릿 강제 전환 (막혔을 때 탈출)
+  Ctrl+Alt+End  : 프로그램 종료
+"""
+import ctypes
+import queue
+import threading
+import time
+from ctypes import wintypes
+
+import display
+import effect
+import share
+import ui
+from common import CFG, VERSION, log, title
+from keymap import VK_END, VK_F12
+from target_access import AccessTarget, taking
+from target_debug import DebugTarget
+from target_monitor import MonitorTarget
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+LRESULT = ctypes.c_ssize_t
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+user32.CallNextHookEx.restype = LRESULT
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
+
+
+class MSLL(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+
+class KBLL(ctypes.Structure):
+    _fields_ = [("vk", wintypes.DWORD), ("scan", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+def monitor_rects():
+    rects = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                              ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def cb(_m, _dc, r, _l):
+        c = r.contents
+        rects.append((c.left, c.top, c.right, c.bottom))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, proc(cb), 0)
+    return rects
+
+
+class Controller:
+    def __init__(self, ui_q):
+        self.ui_q = ui_q
+        self.targets = {}          # 태블릿 id -> 연결
+        self.active = None         # 지금 조작 중인 태블릿 id
+        self.last = None           # 마지막으로 조작한 태블릿 id
+        self.pushing = None        # 지금 밀고 있는 가장자리의 태블릿 id
+        self.remote = False
+        self.park = (960, 540)
+        self.ret = (0, 0)
+        self.push = 0
+        self.push_time = 0.0
+        self.buttons = 0
+        self.wheel = self.pan = 0
+        self.residual = [0.0, 0.0]
+        self.pc_down = set()       # 누름이 PC에 전달된 키 (뗄 때도 PC에 전달해야 안 눌린 채로 안 남음)
+        self.remote_down = set()
+        self.lock = threading.RLock()
+        self.starting = threading.RLock()
+
+    # ---- 태블릿 연결
+    def device(self, ident):
+        return next((d for d in CFG["devices"] if d["id"] == ident), None)
+
+    def start(self, ident, code=None):
+        """태블릿 하나를 (다시) 연결한다. 다른 태블릿은 건드리지 않는다."""
+        with self.starting:         # 버튼을 연달아 눌러도 연결이 둘 생기지 않게
+            self._start(ident, code)
+
+    def _start(self, ident, code):
+        self.stop(ident)
+        dev = self.device(ident)
+        if not dev or dev["off"]:
+            return
+        cls = {"access": AccessTarget, "monitor": MonitorTarget}.get(dev["mode"], DebugTarget)
+        mine = []       # 이미 바꿔치운 연결이 뒤늦게 보내는 소식은 무시한다
+
+        def current():
+            return bool(mine) and self.targets.get(ident) is mine[0]
+
+        target = cls(dev, lambda ok: current() and self.on_state(ident, ok),
+                     lambda fraction: current() and self.leave(ident, fraction), code)
+        mine.append(target)
+        self.targets[ident] = target
+
+    def take(self, ident):
+        """사용자가 직접 연결을 눌렀다. 다른 PC 가 쓰고 있어도 이 PC 로 가져온다."""
+        with self.starting:
+            taking.add(ident)
+            self._start(ident, None)
+
+    def disconnect(self, ident):
+        """사용자가 연결을 끊었다."""
+        with self.starting:
+            taking.discard(ident)
+            self.stop(ident)
+
+    def stop(self, ident):
+        self.leave(ident)
+        target = self.targets.pop(ident, None)
+        if target:
+            target.stop()
+
+    def stop_all(self):
+        for ident in list(self.targets):
+            self.stop(ident)
+
+    def pair(self, ident, code):
+        dev = self.device(ident)
+        with self.starting:
+            self.stop(ident)
+            dev["token"] = dev["fp"] = dev["ip"] = ""
+            dev["off"] = False
+            self._start(ident, code.strip())
+
+    # ---- 전환
+    def on_state(self, ident, ok):
+        if not ok:
+            self.leave(ident)
+        name = title(self.device(ident))
+        self.ui_q.put(("toast", f"{name} 연결됨" if ok else f"{name} 연결 끊김"))
+
+    def ready(self, ident):
+        target = self.targets.get(ident)
+        return target is not None and target.ready.is_set() and not target.busy
+
+    @property
+    def target(self):
+        """지금 조작 중인 태블릿의 연결"""
+        return self.targets.get(self.active)
+
+    def enter(self, ident, edge_point, fraction=0.5):
+        with self.lock:
+            if self.remote or not self.ready(ident):
+                return
+            dev = self.device(ident)
+            self.ret = edge_point
+            mon = monitor_rects()
+            primary = next((r for r in mon if r[0] == 0 and r[1] == 0), mon[0])
+            self.park = ((primary[0] + primary[2]) // 2, (primary[1] + primary[3]) // 2)
+            self.active = self.last = ident
+            self.remote = True
+            self.buttons = 0
+            user32.SetCursorPos(*self.park)
+            self.target.enter(dev["side"], fraction)
+            effect.play(*edge_point, True)
+            self.ui_q.put(("remote", title(dev)))
+            log.info("-> %s", title(dev))
+
+    def exit_point(self, dev, fraction):
+        """태블릿 가장자리의 fraction(0~1) 자리로 나왔을 때 PC 커서가 나타날 자리. 들어갈 때의 반대 계산이다."""
+        side, edge = dev["side"], dev["edge"]
+        rects = monitor_rects()
+        if edge and edge["side"] == side and tuple(edge["monitor"]) in rects:
+            left, top, right, bottom = edge["monitor"]
+            first, last = edge["range"]
+        else:
+            x, y = self.ret
+            left, top, right, bottom = next((r for r in rects if r[0] <= x < r[2] and r[1] <= y < r[3]), rects[0])
+            first, last = (left, right - 1) if side in ("bottom", "top") else (top, bottom - 1)
+        along = first + round(max(0, min(1, fraction)) * (last - first))
+        return {"bottom": (along, bottom - 8), "top": (along, top + 8),
+                "right": (right - 8, along), "left": (left + 8, along)}[side]
+
+    def leave(self, ident=None, fraction=None):
+        """PC 로 돌아온다. ident 를 주면 그 태블릿을 조작 중일 때만. fraction 은 태블릿에서 나온 자리."""
+        with self.lock:
+            if not self.remote or (ident and ident != self.active):
+                return
+            self.remote = False
+            if fraction is not None:
+                self.ret = self.exit_point(self.device(self.active), fraction)
+            if self.target:
+                self.target.leave()
+            self.active = None
+            self.buttons, self.push = 0, 0
+            user32.SetCursorPos(*self.ret)
+            effect.play(*self.ret, False)
+            self.ui_q.put(("remote", None))
+            log.info("-> PC")
+
+    def edge_at(self, dev, x, y, monitor):
+        """(x, y) 가 dev 를 붙여 둔 가장자리면 (바깥으로 민 양, 돌아올 자리, 가장자리에서의 위치 0~1), 아니면 None"""
+        left, top, right, bottom = monitor
+        cx, cy = max(left, min(right - 1, x)), max(top, min(bottom - 1, y))
+        side = dev["side"]
+        over, beyond, inward = {
+            "bottom": (y - (bottom - 1), (cx, bottom), (cx, bottom - 8)),
+            "top": (top - y, (cx, top - 1), (cx, top + 8)),
+            "right": (x - (right - 1), (right, cy), (right - 8, cy)),
+            "left": (left - x, (left - 1, cy), (left + 8, cy)),
+        }[side]
+        if over < -3 or user32.MonitorFromPoint(wintypes.POINT(*beyond), 0):
+            return None
+        along = cx if side in ("bottom", "top") else cy
+        edge = dev["edge"]
+        if edge and edge["side"] == side:
+            # 기기 배치에서 정한 모니터의 맞닿은 구간에서만 넘어간다
+            if list(monitor) == list(edge["monitor"]):
+                first, last = edge["range"]
+                return (max(0, over), inward, (along - first) / max(1, last - first)) if first <= along <= last else None
+            if any(list(m) == list(edge["monitor"]) for m in monitor_rects()):
+                return None             # 다른 모니터에 붙여 둔 상태
+        first, length = (left, right - left) if side in ("bottom", "top") else (top, bottom - top)
+        return max(0, over), inward, (along - first) / max(1, length - 1)
+
+    def push_edge(self, x, y, now):
+        """PC 에서의 이동. 태블릿으로 넘어갔으면 True"""
+        # 배치에서 자리를 정해 준 태블릿을 먼저 본다
+        ready = sorted((d for d in list(CFG["devices"]) if self.ready(d["id"])), key=lambda d: not d["edge"])
+        hit = None
+        if ready:
+            mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(x, y), 2), ctypes.byref(mi))
+            r = mi.rcMonitor
+            for dev in ready:
+                hit = self.edge_at(dev, x, y, (r.left, r.top, r.right, r.bottom))
+                if hit:
+                    break
+        if not hit:
+            self.push = 0
+            return False
+        over, inward, fraction = hit
+        if dev["id"] != self.pushing or now - self.push_time > 1:
+            self.push = 0
+        self.pushing = dev["id"]
+        if over:    # 옆으로만 움직인 것은 세지 않되, 밀던 것을 지우지도 않는다
+            # 한 번에 세는 양을 제한해서, 작업표시줄로 휙 내릴 때 바로 넘어가지 않게 한다
+            self.push += min(over, 20)
+            self.push_time = now
+        if self.push < CFG["push_in"]:
+            return False
+        self.push = 0
+        self.enter(dev["id"], inward, fraction)
+        return self.remote
+
+    # ---- 마우스
+    def mouse(self, msg, info):
+        x, y = info.pt.x, info.pt.y
+        if not self.remote:
+            if msg == 0x200:
+                if any(user32.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4)):
+                    self.push = 0
+                    return False
+                return self.push_edge(x, y, time.monotonic())
+            return False
+
+        target = self.target
+        if not target:
+            return False
+        if msg == 0x200:  # 이동
+            # 이동량은 "지금 커서 위치" 기준. 다른 프로그램이 커서를 옮겨도 값이 튀지 않게 한다.
+            cur = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(cur))
+            self.move(x - cur.x, y - cur.y)
+            if self.remote and (cur.x, cur.y) != self.park:
+                user32.SetCursorPos(*self.park)
+        elif msg in (0x201, 0x202, 0x204, 0x205, 0x207, 0x208, 0x20B, 0x20C):
+            high = (info.mouseData >> 16) & 0xFFFF
+            bit = {0x201: 1, 0x202: 1, 0x204: 2, 0x205: 2, 0x207: 4, 0x208: 4}.get(msg, 8 if high == 1 else 16)
+            down = msg in (0x201, 0x204, 0x207, 0x20B)
+            self.buttons = self.buttons | bit if down else self.buttons & ~bit
+            target.button(bit, down, self.buttons)
+        elif msg in (0x20A, 0x20E):  # 휠 / 가로 휠
+            delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
+            if msg == 0x20A:
+                self.wheel += delta
+                step = int(self.wheel / 120)
+                self.wheel -= step * 120
+                if step:
+                    target.wheel(step, 0, self.buttons)
+            else:
+                self.pan += delta
+                step = int(self.pan / 120)
+                self.pan -= step * 120
+                if step:
+                    target.wheel(0, step, self.buttons)
+        return True
+
+    def move(self, dx, dy):
+        sp = CFG["mouse_speed"]
+        fx, fy = dx * sp + self.residual[0], dy * sp + self.residual[1]
+        ix, iy = int(fx), int(fy)
+        self.residual = [fx - ix, fy - iy]
+        if (ix or iy) and self.target:
+            self.target.move(ix, iy, self.buttons)
+
+    # ---- 키보드
+    def key(self, msg, info):
+        vk, scan, ext = info.vk, info.scan, bool(info.flags & 1)
+        down = msg in (0x100, 0x104)
+        ident = (vk, scan, ext)
+        if down and vk in (VK_F12, VK_END):
+            ctrl = any(user32.GetAsyncKeyState(k) & 0x8000 for k in (0x11,)) or any(i[0] in (0xA2, 0xA3) for i in self.remote_down)
+            alt = user32.GetAsyncKeyState(0x12) & 0x8000 or info.flags & 0x20 or any(i[0] in (0xA4, 0xA5) for i in self.remote_down)
+            if ctrl and alt:
+                if ident in self.remote_down:   # 누르고 있으면 반복해서 들어온다
+                    return True
+                if vk == VK_END:
+                    self.leave()
+                    self.ui_q.put(("quit", None))
+                elif self.remote:
+                    self.leave()
+                else:
+                    pt = wintypes.POINT()
+                    user32.GetCursorPos(ctypes.byref(pt))
+                    ident = next((i for i in [self.last, *self.targets] if self.ready(i)), None)
+                    if ident:
+                        self.enter(ident, (pt.x, pt.y))
+                self.remote_down.add((vk, scan, ext))   # 뗄 때 삼킨다
+                return True
+
+        if not down:
+            # 넘어가는 순간 누르고 있던 키도 누른 쪽에서 떼어야 눌린 채로 남지 않는다
+            was_pc, was_remote = ident in self.pc_down, ident in self.remote_down
+            self.pc_down.discard(ident)
+            self.remote_down.discard(ident)
+            target = self.target
+            if was_remote and self.remote and target:
+                target.key(vk, scan, ext, False)
+            return was_remote and not was_pc
+
+        if not self.remote or not self.target:
+            self.pc_down.add(ident)
+            return False
+        if ident in self.pc_down:       # PC 에서 누른 채 넘어왔다. 뗄 때까지는 PC 의 키다
+            return False
+        if vk == 0x2C:      # PrtSc: 조작 중인 태블릿을 캡처해 가져온다
+            if ident not in self.remote_down:   # 누르고 있어도 한 번만
+                log.info("PrtSc: %s 캡처", title(self.device(self.active)))
+                self.target.capture()
+            self.remote_down.add(ident)
+            return True
+        repeat = ident in self.remote_down
+        self.remote_down.add(ident)
+        # 무선 디버깅은 안드로이드가 반복 입력을 만들고, 접근성은 PC의 반복 입력을 그대로 보낸다
+        if not repeat or isinstance(self.target, AccessTarget):
+            self.target.key(vk, scan, ext, True)
+        return True
+
+    # ---- 훅 스레드
+    def hook_thread(self):
+        def mouse_proc(n, w, l):
+            try:
+                if n == 0 and self.mouse(w, ctypes.cast(l, ctypes.POINTER(MSLL)).contents):
+                    return 1
+            except Exception:
+                log.exception("mouse hook")
+                self.leave()
+            return user32.CallNextHookEx(None, n, w, l)
+
+        def key_proc(n, w, l):
+            try:
+                if n == 0 and self.key(w, ctypes.cast(l, ctypes.POINTER(KBLL)).contents):
+                    return 1
+            except Exception:
+                log.exception("key hook")
+                self.leave()
+            return user32.CallNextHookEx(None, n, w, l)
+
+        self._mp, self._kp = HOOKPROC(mouse_proc), HOOKPROC(key_proc)
+        mod = kernel32.GetModuleHandleW(None)
+        mh = user32.SetWindowsHookExW(14, self._mp, mod, 0)
+        kh = user32.SetWindowsHookExW(13, self._kp, mod, 0)
+        if not mh or not kh:
+            log.info("훅 설치 실패 %s", ctypes.get_last_error())
+            self.ui_q.put(("quit", None))
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+
+
+# ---------------------------------------------------------------- 시작
+def main():
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    kernel32.CreateMutexW(None, False, "gnmonitor-single-instance")
+    if ctypes.get_last_error() == 183:  # 이미 실행 중
+        return
+    log.info("시작 v%s %s", VERSION, [(title(d), d["mode"], d["side"]) for d in CFG["devices"]])
+    try:
+        display.detach()  # 지난번에 켜진 채 남은 가상 모니터가 있으면 마우스가 안 보이는 곳으로 간다
+    except Exception as e:
+        log.info("가상 모니터 정리 실패: %s", e)
+    ui_q = queue.Queue()
+    share.notify = lambda text: ui_q.put(("toast", text))
+    threading.Thread(target=share.watch, daemon=True).start()
+    ui.run(Controller(ui_q), ui_q, user32)
+    log.info("종료")
+
+
+if __name__ == "__main__":
+    main()

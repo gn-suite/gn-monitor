@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_desc">페어링한 PC의 마우스와 키보드로 이 기기를 조작하고, PC의 보조 모니터로 씁니다. 커서를 표시하고, 터치 동작을 실행하고, 글자를 입력합니다. (Android 12 이하에서는 글자 입력을 위해 입력창의 내용을 읽습니다)</string>
+</resources>

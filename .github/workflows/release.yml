@@ -1,0 +1,116 @@
+# GN Monitor 자동 배포 — main 에 코드가 올라오면 빌드해서 GitHub 릴리스로 올린다.
+#   GNMonitor-<버전>.apk : 태블릿 앱(android/ 가 바뀐 릴리스에만). 지엔 런처가 이 파일을 보고 업데이트를 띄운다.
+#   GNMonitor-<버전>.zip : PC 프로그램. 프로그램의 「업데이트」가 받아 간다.
+# 버전은 VERSION 의 앞 두 자리 + 그 안에서의 릴리스 번호 (1.0.0, 1.0.1 ...).
+# 앱 서명 키는 Actions 비밀값에서 꺼내고(원본: 비공개 저장소 gn-suite/gn-monitor-key), 빌드가 지문을 검사한다.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: 버전
+        id: ver
+        shell: bash
+        run: |
+          base=$(tr -d '\r\n' < VERSION | cut -d. -f1,2)
+          last=$(git tag -l "v$base.*" | sed "s/^v$base\\.//" | { grep -E '^[0-9]+$' || true; } | sort -n | tail -1)
+          n=$(( ${last:--1} + 1 )); first=$(tr -d '\r\n' < VERSION | cut -d. -f3)   # VERSION 보다 낮은 번호는 쓰지 않는다
+          v="$base.$(( n > first ? n : first ))"
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$v" > VERSION
+
+      # 지엔 런처는 APK 자산을 본다 — 태블릿 앱이 그대로인 릴리스에는 APK 를 붙이지 않는다
+      - name: 태블릿 앱 변경 확인
+        id: app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          apk=true
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '[.[] | select(.draft == false) | select(any(.assets[]; .name | endswith(".apk")))][0].tag_name // empty')
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && [ -n "$last" ] && git rev-parse -q --verify "refs/tags/$last" > /dev/null; then
+            if git diff --quiet "$last" HEAD -- android; then
+              apk=false
+              echo "APK_VERSION=${last#v}" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: 도구 받기
+        shell: powershell
+        run: ./setup.ps1
+
+      # 다른 그래픽카드(AMD, Intel)의 PC 에서도 돌아야 하므로 FFmpeg 에 필요한 것이 다 있는지 확인한다
+      - name: FFmpeg 확인
+        shell: bash
+        run: |
+          filters=$(bin/ffmpeg.exe -hide_banner -filters)
+          encoders=$(bin/ffmpeg.exe -hide_banner -encoders)
+          grep -q ddagrab <<< "$filters"
+          for e in h264_nvenc h264_qsv h264_amf libx264; do grep -q "$e" <<< "$encoders"; done
+
+      - name: 검사
+        shell: bash
+        run: cd app && python test_hangul.py | grep -x OK
+
+      - name: 서명 키
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS_B64: ${{ secrets.KEYSTORE_PASS_B64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS_B64" ]
+          base64 -d <<< "$KEYSTORE_B64" > android/gnmonitor.keystore
+          base64 -d <<< "$KEYSTORE_PASS_B64" > android/gnmonitor.keystore.pass
+
+      - name: 태블릿 앱 빌드
+        shell: powershell
+        run: ./android/build.ps1
+
+      - name: PC 프로그램 빌드
+        shell: powershell
+        run: ./build_release.ps1
+
+      - name: 릴리스
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ github.event.head_commit.message }}
+        run: |
+          v="${{ steps.ver.outputs.v }}"
+          printf '%s' "${NOTES:-수동 배포}" > notes.txt
+          assets=("release/GNMonitor-$v.zip")
+          if [ "${{ steps.app.outputs.apk }}" = "true" ]; then assets+=("release/GNMonitor-$v.apk"); fi
+          gh release create "v$v" --draft --target "$GITHUB_SHA" --title "v$v" --notes-file notes.txt "${assets[@]}"
+          # 파일이 다 올라간 뒤에 공개한다
+          gh release edit "v$v" --draft=false --latest

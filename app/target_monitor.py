@@ -1,0 +1,252 @@
+"""보조 모니터 방식: 가상 모니터를 만들고, 그 화면을 H.264 로 태블릿에 보낸다."""
+import json
+import os
+import re
+import select
+import struct
+import subprocess
+import threading
+import time
+
+import display
+from common import CFG, NO_WINDOW, ROOT, log, save_config
+from target_access import CLOSED_TEXT, AccessTarget, Busy, Closed, Refused, busy_text, connect
+
+FFMPEG = os.path.join(ROOT, "bin", "ffmpeg.exe")
+AUD = b"\x00\x00\x00\x01\x09"
+ENCODERS = {
+    "h264_nvenc": ["-preset", "p1", "-tune", "ull", "-rc", "cbr", "-zerolatency", "1", "-delay", "0"],
+    "h264_qsv": ["-preset", "veryfast", "-async_depth", "1"],
+    "h264_amf": ["-usage", "ultralowlatency", "-quality", "speed"],
+    "libx264": ["-preset", "ultrafast", "-tune", "zerolatency"],
+}
+
+
+def run_ffmpeg(args, timeout=20):
+    return subprocess.run([FFMPEG, "-hide_banner"] + args, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+
+
+def pick_encoder():
+    """이 PC 에서 실제로 동작하는 첫 번째 인코더."""
+    for name in ENCODERS:
+        r = run_ffmpeg(["-f", "lavfi", "-i", "color=s=1280x720:r=30", "-frames:v", "5", "-pix_fmt", "nv12",
+                        "-c:v", name, "-f", "null", "-"])
+        if r.returncode == 0:
+            return name
+    raise RuntimeError("쓸 수 있는 영상 인코더가 없음")
+
+
+def ddagrab_index(width, height):
+    """크기가 일치하는 화면이 하나뿐이면 그 ddagrab 번호. 빠른 캡처를 쓸 수 있다."""
+    sizes = [display.current(d[0]) for d in display.devices() if d[2]]
+    if sum(1 for s in sizes if s and s[2:] == (width, height)) != 1:
+        return None
+    for index in range(len(sizes) + 2):
+        r = run_ffmpeg(["-f", "lavfi", "-i", f"ddagrab=output_idx={index}", "-frames:v", "1", "-f", "null", "-"])
+        m = re.search(r"Video: wrapped_avframe[^\n]*?, (\d+)x(\d+)", r.stderr.decode("utf-8", "replace"))
+        if r.returncode == 0 and m and (int(m.group(1)), int(m.group(2))) == (width, height):
+            return index
+    return None
+
+
+def capture_command(rect, encoder, index):
+    x, y, w, h = rect
+    if index is not None:
+        source = ["-f", "lavfi", "-i", f"ddagrab=output_idx={index}:framerate=60"]
+        convert = [] if encoder == "h264_nvenc" else ["-vf", "hwdownload,format=bgra,format=nv12"]
+    else:
+        source = ["-f", "gdigrab", "-framerate", "60", "-offset_x", str(x), "-offset_y", str(y),
+                  "-video_size", f"{w}x{h}", "-draw_mouse", "1", "-i", "desktop"]
+        convert = ["-pix_fmt", "nv12" if encoder != "libx264" else "yuv420p"]
+    rate = f"{max(12, min(40, w * h // 100000))}M"
+    return ([FFMPEG, "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer"] + source + convert +
+            ["-c:v", encoder] + ENCODERS[encoder] +
+            ["-bf", "0", "-g", "120", "-b:v", rate, "-maxrate", rate, "-bufsize", "2M",
+             "-bsf:v", "h264_metadata=aud=insert", "-flush_packets", "1", "-f", "h264", "pipe:1"])
+
+
+class MonitorTarget:
+    def __init__(self, dev, on_state, on_edge, code=None):
+        self.dev = dev
+        self.owner = (dev["id"], id(self))      # 늦게 끝난 옛 연결이 새 연결의 모니터를 끄지 않게 구별한다
+        self.on_state = on_state
+        self.ready = threading.Event()      # 마우스 넘김은 쓰지 않으므로 켜지지 않는다
+        self.stopping = threading.Event()
+        self.status = "보조 모니터 준비 중"
+        self.busy = False
+        self.code = code
+        self.process = None
+        self.encoder = None
+        self.name = None            # 이 태블릿이 쓰는 가상 모니터
+        self.placed = None          # 마지막으로 확인한 위치
+        self.around = None          # 그때 켜져 있던 모니터들
+        self.side_link = None       # 글자·캡처를 나누는 연결 (화면 연결과 따로)
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def capture(self):
+        if self.side_link:
+            self.side_link.capture()
+
+    def stop(self):
+        self.stopping.set()
+        if self.side_link:
+            self.side_link.stop()
+        if self.process:
+            self.process.kill()
+        self.thread.join(timeout=8)
+
+    def leave(self):
+        pass
+
+    def _run(self):
+        try:
+            while not self.stopping.is_set():
+                try:
+                    if self._session() == "closed":
+                        self._detach()
+                        self.status = "태블릿에서 화면을 닫았습니다"
+                        self.dev["off"] = True
+                        save_config()
+                        return
+                except Exception as e:
+                    log.info("보조 모니터: %s", e)
+                    self.status = f"보조 모니터 끊김, 다시 연결 중 ({e})"
+                self.stopping.wait(3)
+                self._remember()        # 윈도우에서 옮기면 화면이 끊긴다. 옛 자리로 되돌리지 않게 먼저 읽는다
+        finally:
+            if self.side_link:          # 화면을 닫았으면 글자와 캡처도 그만 나눈다
+                self.side_link.stop()
+            self._remember()
+            self._detach()
+
+    def _check(self):
+        if self.stopping.is_set():
+            raise ConnectionError("중지")
+
+    def _detach(self):
+        display.release(self.owner)
+        self.name = None
+
+    def _remember(self):
+        """윈도우 디스플레이 설정에서 옮긴 자리를 기억한다. 그림(기기 배치)도 이 값을 따라간다."""
+        attached = [d[0] for d in display.devices() if d[2]]
+        if not self.placed or self.name not in attached:
+            return
+        now = display.current(self.name)
+        if not now or list(now[:2]) == self.placed:
+            self.around = attached
+            return
+        self.placed = list(now[:2])
+        if attached == self.around:     # 다른 모니터가 켜지거나 꺼져서 밀린 것은 사용자가 옮긴 게 아니다
+            self.dev["monitor_pos"] = list(self.placed)
+            save_config()
+        self.around = attached
+
+    def _session(self):
+        if not display.installed():
+            self.status = "보조 모니터 드라이버가 없습니다. '드라이버 설치'를 눌러 주세요 (PC마다 한 번)"
+            return
+        dev = self.dev
+        if not dev["token"] and not self.code:
+            self._detach()
+            if self.status != CLOSED_TEXT:
+                self.status = "태블릿 GN Monitor 앱의 6자리 코드를 입력하세요"
+            return
+        try:
+            found = connect(dev, self.code, video=True)
+        except Refused:
+            self.code = None
+            self.status = "코드가 맞지 않습니다. 다시 입력하세요"
+            return
+        except Closed:
+            self.code, self.status = None, CLOSED_TEXT
+            return
+        except Busy as e:
+            self._detach()
+            self.busy, self.status = True, busy_text(str(e))
+            return
+        self.busy = False
+        if not found:
+            self._detach()
+            self.status = "태블릿 앱을 찾지 못함 (GN Monitor 접근성이 켜져 있나요?)"
+            return
+        self.code = None
+        ip, sock, answer = found
+        connected = False
+        try:
+            self._check()
+            self.status = "가상 모니터 켜는 중"
+            tablet = max(answer["w"], answer["h"]), min(answer["w"], answer["h"])
+            display.ensure_count(sum(d["mode"] == "monitor" and not d["off"] for d in CFG["devices"]))
+            full = display.best_size(display.virtual_device(), *tablet) or tablet
+            dev["tablet_size"] = list(full)
+            save_config()
+            if dev["monitor_size"] == "auto":
+                want_w, want_h = full
+            else:
+                want_w, want_h = (display.half(full) if dev["monitor_size"] == "auto_half"
+                                  else map(int, dev["monitor_size"].split("x")))
+                if not display.ensure_size(want_w, want_h):
+                    raise RuntimeError(f"해상도 {want_w}x{want_h} 를 드라이버에 추가하지 못함")
+            with display.LOCK:
+                self._check()
+                self.name = display.claim(self.owner)
+                rect = self.name and display.attach(self.name, want_w, want_h, dev["side"], dev["portrait"],
+                                                    dev["monitor_pos"], dev["edge"])
+            if not rect:
+                raise RuntimeError("가상 모니터를 켜지 못함")
+            self.placed = dev["monitor_pos"] = list(rect[:2])
+            self.around = [d[0] for d in display.devices() if d[2]]
+            time.sleep(1.5)
+            self._check()
+            self.encoder = self.encoder or pick_encoder()
+            self._check()
+            # ddagrab 은 회전 전 화면을 주므로 세로 모드는 gdigrab 을 쓴다
+            index = None if dev["portrait"] else ddagrab_index(rect[2], rect[3])
+            sock.sendall((json.dumps({"w": rect[2], "h": rect[3]}) + "\n").encode())
+            log.info("보조 모니터 %s 인코더=%s ddagrab=%s", rect, self.encoder, index)
+            self.process = subprocess.Popen(capture_command(rect, self.encoder, index), stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+
+            def drain_errors(p):
+                for text in p.stderr:
+                    log.info("ffmpeg: %s", text.decode("utf-8", "replace").rstrip()[:300])
+
+            threading.Thread(target=drain_errors, args=(self.process,), daemon=True).start()
+            buffer = bytearray()
+            checked = time.monotonic()
+            while not self.stopping.is_set():
+                if time.monotonic() - checked > 1:
+                    checked = time.monotonic()
+                    self._remember()
+                chunk = self.process.stdout.read1(1 << 16)
+                if not chunk:
+                    raise RuntimeError("화면 캡처가 멈춤")
+                buffer += chunk
+                if sock.pending() or select.select([sock], [], [], 0)[0]:
+                    reply = sock.recv(64)
+                    if b"Q" in reply:
+                        return "closed"
+                    if not reply:
+                        raise ConnectionError("태블릿이 연결을 닫음")
+                while True:
+                    end = buffer.find(AUD, len(AUD))
+                    if end < 0:
+                        break
+                    frame = bytes(buffer[:end])
+                    del buffer[:end]
+                    sock.sendall(struct.pack(">I", len(frame)) + frame)
+                    if not connected:
+                        connected = True
+                        self.status = f"보조 모니터 켜짐 {rect[2]}x{rect[3]} ({self.encoder})"
+                        self.on_state(True)
+                        if not self.side_link and not self.stopping.is_set():
+                            self.side_link = AccessTarget(self.dev, lambda ok: None, lambda f: None)
+        finally:
+            if self.process:
+                self.process.kill()
+                self.process = None
+            sock.close()
+            if connected:
+                self.on_state(False)

@@ -1,0 +1,252 @@
+package com.gneo.gnmonitor;
+
+import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+
+import javax.net.ssl.SSLSocket;
+
+/** PC 화면(H.264)을 받아 전체 화면으로 보여 준다. 프레임 = 4바이트 길이 + Annex B 한 장. */
+public class MonitorActivity extends Activity implements SurfaceHolder.Callback {
+    private static final String TAG = "gnmonitor";
+
+    /** 서비스가 인증을 마친 영상 연결을 여기에 맡긴다. */
+    static final class Stream {
+        final SSLSocket socket;
+        final InputStream in;
+        final int width, height;
+        volatile boolean leaving;       // 사용자가 화면을 닫아서 PC 에 알리는 중
+
+        Stream(SSLSocket socket, InputStream in, int width, int height) {
+            this.socket = socket;
+            this.in = in;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    private static Stream pending;
+    private static MonitorActivity visible;
+
+    static synchronized void offer(Stream s) {
+        if (pending != null) close(pending);
+        pending = s;
+        if (visible != null) visible.runOnUiThread(visible::startIfReady);
+    }
+
+    private static synchronized Stream take() {
+        Stream s = pending;
+        pending = null;
+        return s;
+    }
+
+    /** 다른 PC 로 바꾸거나 연결을 끊을 때. 네트워크를 쓰므로 화면 스레드에서 부르지 않는다. */
+    static void stopAll() {
+        Stream waiting = take();
+        if (waiting != null) close(waiting);
+        MonitorActivity now;
+        synchronized (MonitorActivity.class) {
+            now = visible;
+        }
+        Stream s = now == null ? null : now.current;
+        if (s != null) close(s);
+    }
+
+    private static void close(Stream s) {
+        new Thread(() -> {      // 닫을 때도 네트워크를 쓰므로 화면 스레드에서 하지 않는다
+            try {
+                s.socket.close();
+            } catch (IOException ignored) { }
+        }).start();
+    }
+
+    private SurfaceView view;
+    private FrameLayout root;
+    private Surface surface;
+    private volatile Stream current;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+        root = new FrameLayout(this);
+        view = new SurfaceView(this);
+        view.getHolder().addCallback(this);
+        root.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        // 상태표시줄/내비게이션바가 숨겨진 뒤의 실제 크기에 다시 맞춘다
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) refit();
+        });
+        setContentView(root);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void immersive() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) immersive();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        synchronized (MonitorActivity.class) {
+            visible = this;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        synchronized (MonitorActivity.class) {
+            if (visible == this) visible = null;
+        }
+        leaveStream();
+        super.onStop();
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        surface = holder.getSurface();
+        startIfReady();
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surface = null;
+        leaveStream();      // 홈을 누르면 onStop 보다 이것이 먼저 온다
+    }
+
+    /** 사용자가 화면을 벗어났다고 PC 에 알려서, 다시 띄우지 않게 한다. */
+    private void leaveStream() {
+        Stream s = current;
+        current = null;
+        if (s == null) return;
+        s.leaving = true;
+        new Thread(() -> {
+            try {
+                s.socket.getOutputStream().write('Q');
+                s.socket.getOutputStream().flush();
+                Thread.sleep(700);      // 바로 닫으면 PC 가 읽기 전에 사라질 수 있다
+            } catch (IOException | InterruptedException ignored) { }
+            close(s);
+        }).start();
+    }
+
+    private void stopStream() {
+        Stream s = current;
+        current = null;
+        if (s != null) close(s);
+    }
+
+    private void startIfReady() {
+        if (surface == null) return;
+        Stream s = take();
+        if (s == null) return;
+        stopStream();
+        current = s;
+        // PC 가 고른 가로/세로에 맞춰 화면을 돌린다
+        setRequestedOrientation(s.width >= s.height
+                ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+        fit(s.width, s.height);
+        Surface target = surface;
+        new Thread(() -> decode(s, target), "gnmonitor-video").start();
+    }
+
+    /** 화면 비율이 다른 기기에서도 찌그러지지 않게 맞춘다. */
+    private int videoWidth, videoHeight;
+
+    private void fit(int w, int h) {
+        videoWidth = w;
+        videoHeight = h;
+        root.post(this::refit);
+    }
+
+    private void refit() {
+        if (videoWidth == 0) return;
+        float scale = Math.min(root.getWidth() / (float) videoWidth, root.getHeight() / (float) videoHeight);
+        if (scale <= 0) return;
+        int w = Math.round(videoWidth * scale), h = Math.round(videoHeight * scale);
+        root.post(() -> view.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER)));
+    }
+
+    private void decode(Stream s, Surface target) {
+        MediaCodec codec = null;
+        try {
+            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, s.width, s.height);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 << 20);
+            if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            codec.configure(format, target, null, 0);
+            codec.start();
+            DataInputStream in = new DataInputStream(s.in);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            byte[] frame = new byte[1 << 20];
+            long pts = 0;
+            while (current == s) {
+                int length = in.readInt();
+                if (length <= 0 || length > (4 << 20)) throw new IOException("bad frame " + length);
+                if (length > frame.length) frame = new byte[length];
+                in.readFully(frame, 0, length);
+                int index;
+                while ((index = codec.dequeueInputBuffer(10000)) < 0) {
+                    if (current != s) return;
+                    drain(codec, info);
+                }
+                ByteBuffer buffer = codec.getInputBuffer(index);
+                buffer.clear();
+                buffer.put(frame, 0, length);
+                codec.queueInputBuffer(index, 0, length, pts += 16666, 0);
+                drain(codec, info);
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "video: " + e);
+        } finally {
+            if (codec != null) codec.release();
+            if (!s.leaving) close(s);
+            runOnUiThread(() -> {
+                // 새 연결이 오지 않았으면 화면을 닫는다
+                if (current == s) {
+                    current = null;
+                    finish();
+                }
+            });
+        }
+    }
+
+    private static void drain(MediaCodec codec, MediaCodec.BufferInfo info) {
+        int out;
+        while ((out = codec.dequeueOutputBuffer(info, 0)) >= 0) codec.releaseOutputBuffer(out, true);
+    }
+}
