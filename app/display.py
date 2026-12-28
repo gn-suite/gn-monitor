@@ -125,14 +125,23 @@ def best_size(name, want_w, want_h):
     ratio = want_w / want_h
     return min(found, key=lambda s: (abs(s[0] / s[1] - ratio) > 0.03, abs(s[0] - want_w) + abs(s[1] - want_h)))
 
-def half(size):
-    """태블릿 해상도의 절반. 윈도우가 받아 주도록 짧은 쪽은 600 밑으로 내리지 않는다."""
-    factor = max(0.5, 600 / min(size))
+AUTO = {"auto": 1, "auto_half": 2, "auto_3": 3, "auto_4": 4}      # 자동 해상도: 글자가 몇 배로 커 보이는지
+
+
+def scaled(size, choice):
+    """태블릿 해상도를 배율만큼 줄인 것. 2배는 짧은 쪽을 600, 3배와 4배는 300 밑으로 내리지 않는다."""
+    times = AUTO[choice]
+    if times == 1:
+        return tuple(size)
+    factor = min(1, max(1 / times, (600 if times == 2 else 300) / min(size)))
     return tuple(int(v * factor) // 2 * 2 for v in size)
 
 
 def _edit_settings(change, done):
     """드라이버 설정 파일을 고치고 다시 읽게 한다 (관리자 권한 불필요). done() 이 참이 될 때까지 기다린다."""
+    if not installed():
+        return False
+    detach()            # 켜진 채로 목록을 바꾸면 드라이버가 죽을 수 있다
     try:
         with open(SETTINGS, encoding="utf-8-sig") as f:
             text = f.read()
@@ -150,7 +159,13 @@ def _edit_settings(change, done):
             time.sleep(1)
             detach()        # 윈도우가 새 모니터를 저절로 켜 두면 마우스가 안 보이는 곳으로 간다
             return True
+    log.info("드라이버가 새 설정을 받지 않아 되돌립니다")
+    with open(SETTINGS, "w", encoding="utf-8") as f:
+        f.write(text)
     return False
+
+
+refused = set()         # 드라이버가 받지 않은 해상도. 다시 시도하면 화면만 계속 깜빡인다
 
 
 def ensure_size(width, height):
@@ -162,7 +177,14 @@ def ensure_size(width, height):
         return text if line in text else text.replace("</resolutions>", f"    {line}\n    </resolutions>", 1)
 
     with LOCK:
-        return size in sizes() or _edit_settings(change, lambda: size in sizes())
+        if size in sizes():
+            return True
+        if size in refused:
+            return False
+        done = _edit_settings(change, lambda: size in sizes())
+        if not done:
+            refused.add(size)
+        return done
 
 
 def ensure_count(count):

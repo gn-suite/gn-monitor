@@ -17,9 +17,11 @@ import share
 import ui
 from common import CFG, VERSION, log, title
 from keymap import VK_END, VK_F12
+from layout import across, beside
 from target_access import AccessTarget, taking
 from target_debug import DebugTarget
 from target_monitor import MonitorTarget
+from updater import version_tuple
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -105,6 +107,8 @@ class Controller:
 
         target = cls(dev, lambda ok: current() and self.on_state(ident, ok),
                      lambda fraction: current() and self.leave(ident, fraction), code)
+        if cls is AccessTarget:
+            target.on_hop = lambda edge, fraction: current() and self.hop(ident, edge, fraction)
         mine.append(target)
         self.targets[ident] = target
 
@@ -167,10 +171,40 @@ class Controller:
             self.active = self.last = ident
             self.remote = True
             self.buttons = 0
-            self.target.enter(dev["side"], fraction)
+            self._enter_target(dev, fraction)
             effect.play(*edge_point, True)
             self.ui_q.put(("remote", title(dev)))
             log.info("-> %s", title(dev))
+
+    def neighbors(self, dev):
+        """dev 에서 바로 넘어갈 수 있는 태블릿들. 앱이 1.1.8 보다 오래됐으면 PC 를 거친다."""
+        def able(d):
+            return version_tuple(d["app"]) >= (1, 1, 8)
+        return [n for n in beside(dev, list(CFG["devices"])) if able(dev) and able(n[1]) and self.ready(n[1]["id"])]
+
+    def _enter_target(self, dev, fraction, at=None):
+        if isinstance(self.target, AccessTarget):
+            self.target.enter(dev["side"], fraction, at, sorted({n[0] for n in self.neighbors(dev)}))
+        else:
+            self.target.enter(dev["side"], fraction)
+
+    def hop(self, ident, edge, fraction):
+        """태블릿에서 옆 태블릿으로 바로 넘어간다."""
+        with self.lock:
+            if not self.remote or ident != self.active or self.buttons:
+                return
+            dev = self.device(ident)
+            to = across(dev, edge, fraction, self.neighbors(dev))
+            if not to:
+                return
+            other, into, place = to
+            self.target.leave()
+            self.active = self.last = other["id"]
+            self.ret = self.exit_point(other, 0.5)
+            self.residual = [0.0, 0.0]
+            self._enter_target(other, place, into)
+            self.ui_q.put(("remote", title(other)))
+            log.info("-> %s (%s 에서)", title(other), title(dev))
 
     def exit_point(self, dev, fraction):
         """태블릿 가장자리의 fraction(0~1) 자리로 나왔을 때 PC 커서가 나타날 자리. 들어갈 때의 반대 계산이다."""

@@ -10,7 +10,7 @@ import threading
 import time
 
 import share
-from common import ADB, CFG, NO_WINDOW, ROOT, adb, find_serial, log
+from common import ADB, CFG, NO_WINDOW, ROOT, adb, find_serial, log, set_screen
 from keymap import HID, HID_EXT, MODS, VK_HANGUL, VK_HANJA
 from target_access import AccessTarget
 
@@ -240,6 +240,7 @@ class DebugTarget:
         m = re.search(r"Display: mDisplayId=0\b.*?cur=(\d+)x(\d+)", text, re.S)
         if m:
             self.size = (int(m.group(1)), int(m.group(2)))
+            set_screen(self.dev, *self.size)
 
     def _run(self):
         while not self.stopping.is_set():

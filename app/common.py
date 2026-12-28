@@ -52,9 +52,12 @@ DEVICE = {
     "speed": 100,                     # 이 태블릿에서 마우스가 움직이는 속도 % (보조 모니터는 윈도우 속도를 따른다)
     "side": "bottom",                 # 태블릿이 PC 화면의 어느 쪽에 있는지: bottom / top / left / right
     "edge": None,                     # 기기 배치: {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]}
-    "monitor_size": "auto",           # 보조 모니터 해상도. auto = 태블릿 화면, auto_half = 그 절반, 또는 "1920x1080"
+    "monitor_size": "auto",           # 보조 모니터 해상도. auto = 태블릿 화면, auto_half / auto_3 / auto_4 = 글자가 2~4배, 또는 "1920x1080"
+    "screen": None,                   # 태블릿의 지금 화면 [w, h]. 돌리거나 접고 펴면 바뀐다 (배치 그림용)
+    "spots": {},                      # 화면 크기 "WxH" 마다 그림에서 있던 자리. 접었다 펴면 제자리로 돌아온다
     "tablet_size": None,              # 태블릿에 맞는 해상도 [w, h] (메뉴 표시용)
-    "portrait": False,                # 보조 모니터 세로 모드
+    "turn": "auto",                   # 보조 모니터 방향: auto(태블릿을 돌리는 대로) / portrait / landscape
+    "portrait": False,                # 보조 모니터가 지금 세로인지 (auto 면 태블릿이 정한다)
     "monitor_pos": None,              # 윈도우 설정에서 옮긴 보조 모니터 위치 [x, y]
 }
 # 한 대만 쓰던 때의 설정 이름
@@ -64,7 +67,14 @@ LEGACY = {"name": "device_name", "mode": "mode", "serial": "device_serial", "ip"
 
 
 def new_device(**values):
-    return {**DEVICE, "id": uuid.uuid4().hex[:8], **values}
+    return {**DEVICE, "spots": {}, "id": uuid.uuid4().hex[:8], **values}
+
+
+def set_screen(dev, w, h):
+    """태블릿이 알려 준 지금 화면 크기"""
+    if 100 <= w <= 20000 and 100 <= h <= 20000 and dev["screen"] != [w, h]:
+        dev["screen"] = [w, h]
+        save_config()
 
 
 def title(dev):
@@ -86,7 +96,8 @@ def migrate(cfg):
         cfg["devices"] = [new_device(**{"mode": "debug", **{k: cfg[old] for k, old in LEGACY.items() if old in cfg}})]
     for old in (*LEGACY.values(), "enter_push", "leave_push", "monitor_scale", "mouse_speed"):
         cfg.pop(old, None)
-    cfg["devices"] = [{**DEVICE, **d} for d in cfg["devices"]]
+    # 방향이 가로/세로뿐이던 때에 세로를 골라 둔 것은 그대로 둔다
+    cfg["devices"] = [{**DEVICE, "spots": {}, "turn": "portrait" if d.get("portrait") else "auto", **d} for d in cfg["devices"]]
     if cfg.get("selected") not in [d["id"] for d in cfg["devices"]]:
         cfg["selected"] = cfg["devices"][0]["id"]
     # 프로그램 폴더를 다른 PC 로 복사하면 그 PC 는 새로 페어링해야 한다. 같은 PC 인 척하면 서로 연결을 끊는다

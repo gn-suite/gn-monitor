@@ -9,7 +9,8 @@ import threading
 import time
 
 import display
-from common import CFG, NO_WINDOW, ROOT, log, save_config
+from common import CFG, NO_WINDOW, ROOT, log, save_config, set_screen
+from layout import resized_spot, size_of
 from target_access import CLOSED_TEXT, AccessTarget, Busy, Closed, Refused, busy_text, connect
 
 FFMPEG = os.path.join(ROOT, "bin", "ffmpeg.exe")
@@ -103,7 +104,11 @@ class MonitorTarget:
         try:
             while not self.stopping.is_set():
                 try:
-                    if self._session() == "closed":
+                    ended = self._session()
+                    if ended == "turned":       # 돌리거나 접고 폈다. 새 화면에 맞춰 바로 다시 켠다
+                        self._remember()
+                        continue
+                    if ended == "closed":
                         self._detach()
                         self.status = "태블릿에서 화면을 닫았습니다"
                         self.dev["off"] = True
@@ -182,15 +187,22 @@ class MonitorTarget:
             full = display.best_size(display.virtual_device(), *tablet) or tablet
             if abs(full[0] / full[1] - tablet[0] / tablet[1]) > 0.03 and display.ensure_size(*tablet):
                 full = tablet       # 폴드처럼 흔치 않은 비율은 목록에 더해서 꽉 차게 한다
+            before = size_of(dev)
             dev["tablet_size"] = list(full)
+            if "sw" in answer:
+                set_screen(dev, int(answer["sw"]), int(answer["sh"]))
+                if dev["turn"] == "auto":
+                    dev["portrait"] = answer["sw"] < answer["sh"]
+            if dev["monitor_pos"] and size_of(dev) != before:
+                dev["monitor_pos"] = list(resized_spot(dev, before))
             save_config()
             if dev["monitor_size"] == "auto":
                 want_w, want_h = full
             else:
-                want_w, want_h = (display.half(full) if dev["monitor_size"] == "auto_half"
+                want_w, want_h = (display.scaled(full, dev["monitor_size"]) if dev["monitor_size"] in display.AUTO
                                   else map(int, dev["monitor_size"].split("x")))
                 if not display.ensure_size(want_w, want_h):
-                    raise RuntimeError(f"해상도 {want_w}x{want_h} 를 드라이버에 추가하지 못함")
+                    log.info("해상도 %sx%s 를 드라이버에 추가하지 못해 가장 가까운 것으로 켭니다", want_w, want_h)
             with display.LOCK:
                 self._check()
                 self.name = display.claim(self.owner)
@@ -206,7 +218,7 @@ class MonitorTarget:
             self._check()
             # ddagrab 은 회전 전 화면을 주므로 세로 모드는 gdigrab 을 쓴다
             index = None if dev["portrait"] else ddagrab_index(rect[2], rect[3])
-            sock.sendall((json.dumps({"w": rect[2], "h": rect[3]}) + "\n").encode())
+            sock.sendall((json.dumps({"w": rect[2], "h": rect[3], "auto": dev["turn"] == "auto"}) + "\n").encode())
             log.info("보조 모니터 %s 인코더=%s ddagrab=%s", rect, self.encoder, index)
             self.process = subprocess.Popen(capture_command(rect, self.encoder, index), stdin=subprocess.DEVNULL,
                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
@@ -230,6 +242,8 @@ class MonitorTarget:
                     reply = sock.recv(64)
                     if b"Q" in reply:
                         return "closed"
+                    if b"R" in reply:
+                        return "turned"
                     if not reply:
                         raise ConnectionError("태블릿이 연결을 닫음")
                 while True:

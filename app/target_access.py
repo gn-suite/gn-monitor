@@ -10,7 +10,7 @@ import time
 
 import share
 from pairing import Pairing
-from common import CFG, log, save_config
+from common import CFG, log, save_config, set_screen
 from hangul import Composer, jamo_of
 from keymap import ANDROID, CHARS, META, MODS, NUMPAD, VK_CAPITAL, VK_HANGUL
 
@@ -186,6 +186,7 @@ class AccessTarget:
         self.caps = False
         self.mods = 0
         self.asked = 0              # 캡처를 달라고 한 때
+        self.on_hop = lambda edge, fraction: None       # PC 쪽이 아닌 변을 밀었다
         threading.Thread(target=self._run, daemon=True).start()
 
     # ---- 컨트롤러가 부르는 함수
@@ -205,10 +206,16 @@ class AccessTarget:
         self.asked = time.monotonic()
         self._send({"t": "shot"})
 
-    def enter(self, side, fraction):
+    def enter(self, side, fraction, at=None, exits=()):
+        """at 은 들어갈 변(없으면 PC 쪽), exits 는 다른 태블릿으로 넘어갈 수 있는 변들"""
         self.mods = 0
         self.composer.flush()
-        self._send({"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"] * self.dev["speed"] / 100})
+        msg = {"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"] * self.dev["speed"] / 100}
+        if at:
+            msg["at"] = at
+        if exits:
+            msg["exits"] = list(exits)
+        self._send(msg)
 
     def leave(self):
         self.mods = 0
@@ -313,8 +320,10 @@ class AccessTarget:
             self.status = "태블릿 앱을 찾지 못함 (GN Monitor 접근성이 켜져 있나요?)"
             return
         self.code = None
-        ip, sock, _ = found
+        ip, sock, answer = found
         try:
+            if "sw" in answer:
+                set_screen(self.dev, int(answer["sw"]), int(answer["sh"]))
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             while not self.q.empty():
                 self.q.get_nowait()
@@ -376,7 +385,12 @@ class AccessTarget:
                 del buf[:end + 1]
                 if reply.get("t") in ("clip", "image", "noshot"):
                     share.receive(self, reply)
+                if reply.get("t") == "screen":
+                    set_screen(self.dev, int(reply["w"]), int(reply["h"]))
                 if reply.get("t") == "edge":
-                    self.on_edge(float(reply.get("f", 0.5)))
+                    if reply.get("to"):
+                        self.on_hop(str(reply["to"]), float(reply.get("f", 0.5)))
+                    else:
+                        self.on_edge(float(reply.get("f", 0.5)))
             if now - last_pong > 12:
                 raise ConnectionError("응답 없음")

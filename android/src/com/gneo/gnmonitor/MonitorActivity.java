@@ -34,9 +34,11 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         final SSLSocket socket;
         final InputStream in;
         final int width, height;
+        final boolean auto;             // 태블릿을 돌리면 PC 화면도 따라 돈다
         volatile boolean leaving;       // 사용자가 화면을 닫아서 PC 에 알리는 중
 
-        Stream(SSLSocket socket, InputStream in, int width, int height) {
+        Stream(SSLSocket socket, InputStream in, int width, int height, boolean auto) {
+            this.auto = auto;
             this.socket = socket;
             this.in = in;
             this.width = width;
@@ -83,6 +85,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
     private FrameLayout root;
     private Surface surface;
     private volatile Stream current;
+    private final Runnable settled = this::refolded;
     private long shown;         // 이 영상을 받기 시작했을 때의 화면 크기
 
     @Override
@@ -151,8 +154,8 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         leaveStream();      // 홈을 누르면 onStop 보다 이것이 먼저 온다
     }
 
-    /** 화면의 긴 쪽 x 짧은 쪽. 돌리면 그대로고, 폴드를 접거나 펴면 바뀐다. */
-    private long screen() {
+    /** 지금 화면 {가로, 세로} */
+    private int[] screen() {
         int w, h;
         if (Build.VERSION.SDK_INT >= 30) {
             Rect r = getWindowManager().getMaximumWindowMetrics().getBounds();
@@ -164,13 +167,22 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
             w = m.widthPixels;
             h = m.heightPixels;
         }
-        return Math.max(w, h) * 100000L + Math.min(w, h);
+        return new int[]{w, h};
     }
 
-    /** 접거나 폈으면 영상만 끊는다. PC 가 새 화면 크기로 다시 이어 준다. */
+    /** 접거나 펴면 바뀌고, 돌리기만 하면 그대로인 값 */
+    private long folded() {
+        int[] s = screen();
+        return Math.max(s[0], s[1]) * 100000L + Math.min(s[0], s[1]);
+    }
+
+    /** 접거나 폈으면, 자동일 때는 돌렸어도 영상만 끊는다. PC 가 새 화면에 맞춰 바로 다시 이어 준다. */
     private boolean refolded() {
-        if (current == null || screen() == shown) return false;
-        stopStream();
+        Stream s = current;
+        if (s == null) return false;
+        int[] now = screen();
+        if (folded() == shown && !(s.auto && now[0] >= now[1] != s.width >= s.height)) return false;
+        end('R');
         root.postDelayed(() -> {
             if (current == null) finish();
         }, 20000);
@@ -180,19 +192,23 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
-        refolded();
+        root.removeCallbacks(settled);
+        root.postDelayed(settled, 500);     // 돌아가는 도중에 여러 번 온다
     }
 
     /** 사용자가 화면을 벗어났다고 PC 에 알려서, 다시 띄우지 않게 한다. */
     private void leaveStream() {
-        if (refolded()) return;
+        if (!refolded()) end('Q');
+    }
+
+    private void end(int why) {
         Stream s = current;
         current = null;
         if (s == null) return;
         s.leaving = true;
         new Thread(() -> {
             try {
-                s.socket.getOutputStream().write('Q');
+                s.socket.getOutputStream().write(why);
                 s.socket.getOutputStream().flush();
                 Thread.sleep(700);      // 바로 닫으면 PC 가 읽기 전에 사라질 수 있다
             } catch (IOException | InterruptedException ignored) { }
@@ -212,12 +228,14 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         if (s == null) return;
         stopStream();
         current = s;
-        shown = screen();
+        shown = folded();
         // PC 가 고른 가로/세로에 맞춰 화면을 돌린다
-        setRequestedOrientation(s.width >= s.height
+        setRequestedOrientation(s.auto ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER : s.width >= s.height
                 ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
         fit(s.width, s.height);
+        root.removeCallbacks(settled);
+        root.postDelayed(settled, 1500);    // 홈 화면은 가로인데 태블릿은 세로로 들고 있었을 수 있다
         Surface target = surface;
         new Thread(() -> decode(s, target), "gnmonitor-video").start();
     }

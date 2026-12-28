@@ -30,12 +30,16 @@ def named_monitors():
 
 
 def size_of(dev):
-    """보조 모니터로 켰을 때의 크기. 그림도 이 크기로 그려야 윈도우 설정과 똑같이 맞는다."""
+    """보조 모니터로 켰을 때의 크기. 그림도 이 크기로 그려야 윈도우 설정과 똑같이 맞는다.
+
+    마우스만 넘기는 기기는 지금 화면(돌림, 접힘)의 절반으로 그린다. 태블릿은 화소가 촘촘해서 그대로 그리면 모니터보다 커 보인다."""
+    if dev["mode"] != "monitor" and dev["screen"]:
+        return dev["screen"][0] // 2, dev["screen"][1] // 2
     size, tablet = dev["monitor_size"], dev["tablet_size"]
-    if size not in ("auto", "auto_half"):
+    if size not in display.AUTO:
         w, h = map(int, size.split("x"))
     elif tablet:
-        w, h = tablet if size == "auto" else display.half(tablet)
+        w, h = display.scaled(tablet, size)
     else:
         w, h = TABLET_W, TABLET_H
     return (h, w) if dev["portrait"] else (w, h)
@@ -45,7 +49,7 @@ def inside(mons, x, y):
     return any(l <= x < r and t <= y < b for l, t, r, b in mons)
 
 
-def snap(mons, x, y, w, h, others=()):
+def snap(mons, x, y, w, h, others=(), magnet=MAGNET):
     """(x, y) 에 놓은 w x h 태블릿을 가장 가까운 빈 변에 붙인다. (모니터, 방향, x, y, 구간) 또는 None
 
     others 는 다른 태블릿들의 (l, t, r, b). 겹치지 않게 옆으로 비켜 놓는다."""
@@ -73,7 +77,7 @@ def snap(mons, x, y, w, h, others=()):
                 beyond = {"bottom": (middle, b + 2), "top": (middle, t - 2), "left": (l - 2, middle), "right": (r + 2, middle)}[side]
                 if inside(mons, *beyond):
                     continue                                    # 그 쪽에는 다른 모니터가 있다
-                distance = math.hypot(nx - x, ny - y) + (0 if s in spots else MAGNET)
+                distance = math.hypot(nx - x, ny - y) + (0 if s in spots else magnet)
                 if best is None or distance < best[0]:
                     best = (distance, m, side, nx, ny, (a, z - 1))
     return best[1:] if best else None
@@ -90,6 +94,49 @@ def contact(mons, x, y, w, h):
             if touching and z > a and (best is None or z - a > best[0]):
                 best = (z - a, m, side, (a, z - 1))
     return best[1:] if best else None
+
+
+HOME = {"bottom": "top", "top": "bottom", "left": "right", "right": "left"}     # PC 의 어느 쪽에 있는지 -> PC 와 맞닿은 태블릿의 변
+
+
+def beside(dev, devices):
+    """그림에서 dev 와 맞닿은 태블릿들 [(내 변, 태블릿, 그쪽 변, 구간 시작, 끝)]. PC 쪽 변은 PC 로 돌아오는 데 쓰므로 뺀다."""
+    out = []
+    if dev["mode"] != "access" or not dev["monitor_pos"]:
+        return out
+    (x, y), (w, h) = dev["monitor_pos"], size_of(dev)
+    for d in devices:
+        if d is dev or d["mode"] != "access" or not d["monitor_pos"]:
+            continue
+        (dx, dy), (dw, dh) = d["monitor_pos"], size_of(d)
+        for edge, gap in (("right", dx - x - w), ("left", x - dx - dw), ("bottom", dy - y - h), ("top", y - dy - dh)):
+            flat = edge in ("bottom", "top")
+            a, z = (max(x, dx), min(x + w, dx + dw)) if flat else (max(y, dy), min(y + h, dy + dh))
+            if abs(gap) <= 2 and z > a and edge != HOME[dev["side"]] and HOME[edge] != HOME[d["side"]]:
+                out.append((edge, d, HOME[edge], a, z))
+    return out
+
+
+def across(dev, edge, fraction, neighbors):
+    """dev 의 edge 변 fraction(0~1) 자리에서 넘어갈 곳 (태블릿, 들어갈 변, 그 변의 자리 0~1), 없으면 None"""
+    flat = edge in ("bottom", "top")
+    axis = 0 if flat else 1
+    at = dev["monitor_pos"][axis] + fraction * size_of(dev)[axis]
+    found = [n for n in neighbors if n[0] == edge]
+    if not found:
+        return None
+    # 그림에서 어긋나게 붙어 있어도 막히는 자리가 없게 가장 가까운 쪽으로 보낸다
+    _, other, into, a, z = min(found, key=lambda n: max(n[3] - at, at - n[4], 0))
+    at = max(a, min(z, at))
+    return other, into, max(0, min(1, (at - other["monitor_pos"][axis]) / size_of(other)[axis]))
+
+
+def resized_spot(dev, old):
+    """크기가 old 에서 바뀌었을 때의 자리. 전에 이 크기로 있던 자리, 없으면 붙어 있던 변에 그대로 붙은 자리."""
+    (x, y), (w, h) = dev["monitor_pos"], size_of(dev)
+    dev["spots"]["%dx%d" % tuple(old)] = [x, y]
+    return tuple(dev["spots"].get(f"{w}x{h}") or
+                 (x + (old[0] - w if dev["side"] == "left" else 0), y + (old[1] - h if dev["side"] == "top" else 0)))
 
 
 class Layout(tk.Canvas):
@@ -112,20 +159,25 @@ class Layout(tk.Canvas):
         self.pending = None
         if not self.mons:
             return
-        left = min(m[0] for m in self.mons) - TABLET_W
-        top = min(m[1] for m in self.mons) - TABLET_H
-        right = max(m[2] for m in self.mons) + TABLET_W
-        bottom = max(m[3] for m in self.mons) + TABLET_H
-        w, h = self.size
-        self.scale = min(w / (right - left), h / (bottom - top))
-        self.origin = (left - (w / self.scale - (right - left)) / 2, top - (h / self.scale - (bottom - top)) / 2)
         for dev in CFG["devices"]:
             self.spots[dev["id"]] = tuple(dev["monitor_pos"] or self.saved_position(dev))
         for dev in CFG["devices"]:
             if not dev["monitor_pos"]:
                 self.settle(dev)
             self.known[dev["id"]] = self.state(dev)
+        self.fit()
         self.paint()
+
+    def fit(self):
+        """모니터와 태블릿이 모두 들어오게 축척을 정한다."""
+        cards = [(*self.spots[d["id"]], *size_of(d)) for d in CFG["devices"] if d["id"] in self.spots]
+        left = min([m[0] - TABLET_W for m in self.mons] + [c[0] - 100 for c in cards])
+        top = min([m[1] - TABLET_H for m in self.mons] + [c[1] - 100 for c in cards])
+        right = max([m[2] + TABLET_W for m in self.mons] + [c[0] + c[2] + 100 for c in cards])
+        bottom = max([m[3] + TABLET_H for m in self.mons] + [c[1] + c[3] + 100 for c in cards])
+        w, h = self.size
+        self.scale = min(w / (right - left), h / (bottom - top))
+        self.origin = (left - (w / self.scale - (right - left)) / 2, top - (h / self.scale - (bottom - top)) / 2)
 
     @staticmethod
     def state(dev):
@@ -149,13 +201,15 @@ class Layout(tk.Canvas):
             state = self.state(dev)
             if not self.mons or not state[0] or self.known.get(dev["id"]) == state:
                 continue
-            if dev["id"] in self.known and self.known[dev["id"]][0] == state[0]:
-                self.settle(dev)            # 크기만 바뀌었다
+            before = self.known.get(dev["id"])
+            if before and before[0] == state[0]:        # 크기만 바뀌었다. 전에 이 크기로 있던 자리가 있으면 거기로
+                self.resize(dev, before[1])
             else:
                 self.adopt(dev)
             self.known[dev["id"]] = self.state(dev)
             changed = True
         if changed:
+            self.fit()
             self.paint()
         return changed
 
@@ -195,13 +249,35 @@ class Layout(tk.Canvas):
             self.spots[dev["id"]] = self.saved_position(dev)
             self.settle(dev)
 
-    def settle(self, dev):
+    def resize(self, dev, old):
+        """dev 의 크기가 old 에서 바뀌었다. 맞닿아 있던 다른 태블릿도 틈이 생기거나 겹치지 않게 따라 움직인다."""
+        x, y = dev["monitor_pos"]
+        touching = []
+        for d in CFG["devices"]:
+            if d is dev or d["mode"] == "monitor" or not d["monitor_pos"]:
+                continue
+            (dx, dy), (dw, dh) = d["monitor_pos"], size_of(d)
+            if dy < y + old[1] and dy + dh > y and dx in (x + old[0], x - dw):
+                touching.append((d, "right" if dx > x else "left"))
+            elif dx < x + old[0] and dx + dw > x and dy in (y + old[1], y - dh):
+                touching.append((d, "bottom" if dy > y else "top"))
+        now = size_of(dev)
+        self.spots[dev["id"]] = resized_spot(dev, old)
+        self.settle(dev, [d["id"] for d, _ in touching], 0)
+        x, y = dev["monitor_pos"]
+        for d, edge in touching:
+            (dx, dy), (dw, dh) = d["monitor_pos"], size_of(d)
+            self.spots[d["id"]] = {"right": (x + now[0], dy), "left": (x - dw, dy), "bottom": (dx, y + now[1]), "top": (dx, y - dh)}[edge]
+            self.settle(d, (), 0)
+            self.known[d["id"]] = self.state(d)
+
+    def settle(self, dev, skip=(), magnet=MAGNET):
         others = []
         for d in CFG["devices"]:
-            if d is not dev and d["id"] in self.spots:
+            if d is not dev and d["id"] in self.spots and d["id"] not in skip:
                 (x, y), (w, h) = self.spots[d["id"]], size_of(d)
                 others.append((x, y, x + w, y + h))
-        found = snap(self.mons, *self.spots[dev["id"]], *size_of(dev), others)
+        found = snap(self.mons, *self.spots[dev["id"]], *size_of(dev), others, magnet)
         if not found:
             return False
         monitor, side, x, y, span = found
@@ -250,6 +326,13 @@ class Layout(tk.Canvas):
 
         for i, (l, t, r, b) in enumerate(sorted(self.mons, key=lambda m: (m[1], m[0])), 1):
             card(l, t, r - l, b - t, self.colors["monitor"], self.colors["line"], f"모니터 {i}", self.colors["text"])
+        def green(p, q, flat):
+            (x1, y1), (x2, y2) = self.to_canvas(*p), self.to_canvas(*q)
+            gap, half = 8, 2        # 양 끝은 모서리만큼 들여서
+            line = (x1 + gap, y1 - half, x2 - gap, y2 + half) if flat else (x1 - half, y1 + gap, x2 + half, y2 - gap)
+            if line[0] < line[2] and line[1] < line[3]:
+                draw.rounded_rectangle([v * k for v in line], half * k, fill=self.colors["ok"])
+
         # 고른 태블릿을 맨 위에 그린다
         for dev in sorted(CFG["devices"], key=lambda d: d["id"] == CFG["selected"]):
             if dev["id"] not in self.spots:
@@ -263,12 +346,14 @@ class Layout(tk.Canvas):
                 a, z = edge["range"]
                 p, q = {"bottom": ((a, b), (z, b)), "top": ((a, t), (z, t)),
                         "left": ((l, a), (l, z)), "right": ((r, a), (r, z))}[edge["side"]]
-                (x1, y1), (x2, y2) = self.to_canvas(*p), self.to_canvas(*q)
-                flat = edge["side"] in ("bottom", "top")
-                gap, half = 8, 2        # 양 끝은 모서리만큼 들여서
-                line = (x1 + gap, y1 - half, x2 - gap, y2 + half) if flat else (x1 - half, y1 + gap, x2 + half, y2 - gap)
-                if line[0] < line[2] and line[1] < line[3]:
-                    draw.rounded_rectangle([v * k for v in line], half * k, fill=self.colors["ok"])
+                green(p, q, edge["side"] in ("bottom", "top"))
+        for dev in CFG["devices"] if not self.drag else ():     # 태블릿끼리 바로 넘어가는 곳
+            for edge, _, _, a, z in beside(dev, CFG["devices"]):
+                (x, y), (wide, high) = dev["monitor_pos"], size_of(dev)
+                if edge == "right":
+                    green((x + wide, a), (x + wide, z), False)
+                elif edge == "bottom":
+                    green((a, y + high), (z, y + high), True)
         self.picture = ImageTk.PhotoImage(image.resize((w, h), Image.LANCZOS), master=self)
         self.delete("all")
         self.create_image(0, 0, image=self.picture, anchor="nw")
@@ -304,7 +389,10 @@ class Layout(tk.Canvas):
         self.drag = None
         if self.spots[dev["id"]] != before:     # 누르기만 한 것은 고르기
             if self.settle(dev):
+                for d in CFG["devices"]:        # 새로 놓았으니 다른 크기일 때의 옛 자리는 잊는다
+                    d["spots"] = {}
                 self.known[dev["id"]] = self.state(dev)
+                self.fit()
                 self.on_change(dev)
             else:
                 self.spots[dev["id"]] = before

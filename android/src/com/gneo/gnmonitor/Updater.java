@@ -13,8 +13,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,8 +37,8 @@ final class Updater {
 
     private final Activity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean checking, busy, waitingAllow, asked, installing;
-    private final Runnable giveUp = () -> busy = installing = false;
+    private boolean checking, busy, waitingAllow, asked;
+    private static long installing;         // 설치를 허락한 때. 화면을 닫았다 다시 열어도 알아야 한다
     private String message = "";
 
     private final BroadcastReceiver result = new BroadcastReceiver() {
@@ -50,8 +52,8 @@ final class Updater {
                 return;
             }
             asked = false;          // 취소 결과가 화면 복귀보다 먼저 오기도 한다
-            main.removeCallbacks(giveUp);
-            giveUp.run();
+            busy = false;
+            installing = 0;
             Log.i("GNMonitor", "update: " + code + " " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
             message = code == PackageInstaller.STATUS_SUCCESS || code == PackageInstaller.STATUS_FAILURE_ABORTED ? "" : "설치하지 못했습니다. 다시 누르세요";
         }
@@ -101,17 +103,28 @@ final class Updater {
     String label() {
         String found = prefs().getString("version", "");
         if (!newer(found, installed(activity))) return "";
-        return installing ? "설치 중… 잠시 기다려 주세요" : busy ? "받는 중…" : !message.isEmpty() ? message : "새 버전 v" + found + "  ·  업데이트";
+        return installing() ? "설치 중… 잠시 기다려 주세요" : busy ? "받는 중…" : !message.isEmpty() ? message : "새 버전 v" + found + "  ·  업데이트";
+    }
+
+    /** 구글의 설치 검사 때문에 1분 넘게 걸리기도 한다. 결과를 알 수 없으므로 3분이 지나면 다시 누를 수 있게 한다. */
+    private static boolean installing() {
+        return installing != 0 && SystemClock.elapsedRealtime() - installing < 180000;
+    }
+
+    /** 앱 화면이 열린 채로 앱이 바뀌면 접근성이 켜지다 멈추는 기기가 있다 (갤럭시 폴드7). 그래서 설치하는 동안 화면을 닫아 둔다. */
+    private void closeScreen() {
+        if (activity.isFinishing() || !installing()) return;
+        Toast.makeText(activity.getApplicationContext(), "업데이트를 설치하고 있습니다. 1분쯤 걸리고, 끝나면 저절로 다시 연결됩니다", Toast.LENGTH_LONG).show();
+        activity.finishAndRemoveTask();
     }
 
     /** 화면을 열 때 부른다. */
     void resume() {
-        if (asked) {            // 설치 창이 결과를 알리지 않고 닫히는 기기에서도 다시 누를 수 있게
-            asked = false;
-            installing = true;      // 구글의 설치 검사 때문에 1분 넘게 걸리기도 한다. 다 되면 안드로이드가 앱을 닫는다
-            main.removeCallbacks(giveUp);
-            main.postDelayed(giveUp, 180000);
+        if (asked) {
+            asked = busy = false;
+            installing = SystemClock.elapsedRealtime();
         }
+        if (installing()) main.postDelayed(this::closeScreen, 1500);        // 취소했으면 그 사이에 결과가 온다
         if (waitingAllow) {
             waitingAllow = false;
             if (activity.getPackageManager().canRequestPackageInstalls()) install();
@@ -171,7 +184,7 @@ final class Updater {
     }
 
     void install() {
-        if (busy) return;
+        if (busy || installing()) return;
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             waitingAllow = true;        // 허용하고 돌아오면 이어서 설치한다
             activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));

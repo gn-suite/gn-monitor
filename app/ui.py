@@ -404,13 +404,10 @@ def run(ctl, ui_q):
     line = field(monitor_box, "해상도")
 
     def size_text(value):
-        if value not in ("auto", "auto_half"):
+        if value not in display.AUTO:
             return value
-        size = selected()["tablet_size"]
-        if not size:
-            return "자동 해상도 (태블릿)" if value == "auto" else "자동 해상도 (태블릿 절반)"
-        w, h = size if value == "auto" else display.half(size)
-        return f"자동 해상도 ({w}x{h})"
+        text, size = f"자동 해상도 {display.AUTO[value]}배", selected()["tablet_size"]
+        return text + (" ({}x{})".format(*display.scaled(size, value)) if size else "")
 
     def restart_monitor(**values):
         """보조 모니터 설정을 바꾸고 기기 배치의 자리에 다시 켠다."""
@@ -424,16 +421,23 @@ def run(ctl, ui_q):
         ctl.start(dev["id"])
 
     def apply_size(text):
-        restart_monitor(monitor_size=next((v for v in ("auto", "auto_half") if size_text(v) == text), text))
+        restart_monitor(monitor_size=next((v for v in display.AUTO if size_text(v) == text), text))
 
     sizes = picker(line, 230, apply_size)
     sizes.pack(side="left")
 
     def fill_sizes():
-        sizes.configure(values=[size_text("auto"), size_text("auto_half")] + [f"{w}x{h}" for w, h in display.sizes()])
+        sizes.configure(values=[size_text(v) for v in display.AUTO] + [f"{w}x{h}" for w, h in display.sizes()])
         sizes.set(size_text(selected()["monitor_size"]))
 
-    turn = segment(field(monitor_box, "화면 방향"), ["가로", "세로"], lambda v: restart_monitor(portrait=v == "세로"))
+    turns = {"auto": "자동", "portrait": "세로", "landscape": "가로"}
+
+    def apply_turn(text):
+        turn_to = next(k for k, v in turns.items() if v == text)
+        fixed = {} if turn_to == "auto" else {"portrait": turn_to == "portrait"}
+        restart_monitor(turn=turn_to, **fixed)
+
+    turn = segment(field(monitor_box, "화면 방향"), list(turns.values()), apply_turn)
     turn.pack(side="left")
     line = field(monitor_box, "윈도우")
     button(line, "디스플레이 설정 열기", lambda: os.startfile("ms-settings:display")).pack(side="left")
@@ -578,7 +582,7 @@ def run(ctl, ui_q):
             cursor_box.pack(fill="x")
         if kind == "monitor":
             fill_sizes()
-            turn.set("세로" if dev["portrait"] else "가로")
+            turn.set(turns[dev["turn"]])
             monitor_box.pack(fill="x")
             if not display.installed():
                 driver_box.pack(fill="x")

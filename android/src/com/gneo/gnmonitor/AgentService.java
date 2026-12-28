@@ -78,7 +78,9 @@ public class AgentService extends AccessibilityService {
     private WindowManager.LayoutParams lp;
     private float x, y;
     private int width = 2000, height = 1200;
-    private String side = "bottom";
+    private String home = "top";                                    // PC 와 맞닿은 변. 여기를 밀면 PC 로 돌아간다
+    private final java.util.List<String> exits = new java.util.ArrayList<>();       // home 과, 밀면 다른 태블릿으로 넘어가는 변들
+    private String pushing = "";
     // 커서 모양 (PC 에서 정해 보낸다)
     private String shape = "arrow";
     private int color = Color.BLACK;
@@ -268,7 +270,9 @@ public class AgentService extends AccessibilityService {
                 leave();        // 앞 연결이 남긴 커서나 눌린 버튼을 정리한다
                 keepAwake(client != null);
             });
-            write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof[0]).toString());
+            measure();
+            write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof[0])
+                    .put("sw", width).put("sh", height).toString());
             String line;
             while ((line = readLine(in)) != null) {
                 JSONObject msg = new JSONObject(line);
@@ -296,14 +300,14 @@ public class AgentService extends AccessibilityService {
         s.setSoTimeout(30000);
         measure();
         write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof)
-                .put("w", Math.max(width, height)).put("h", Math.min(width, height)).toString());
+                .put("w", Math.max(width, height)).put("h", Math.min(width, height)).put("sw", width).put("sh", height).toString());
         String line = readRawLine(s.getInputStream());
         if (line == null) throw new IOException("closed");
         JSONObject size = new JSONObject(line);
         int w = size.getInt("w"), h = size.getInt("h");
         if (w < 64 || h < 64 || w > 7680 || h > 4320) throw new IOException("bad size");
         s.setSoTimeout(10000);
-        MonitorActivity.offer(new MonitorActivity.Stream(s, s.getInputStream(), w, h));
+        MonitorActivity.offer(new MonitorActivity.Stream(s, s.getInputStream(), w, h, size.optBoolean("auto")));
         main.post(() -> {
             wake();
             startActivity(new Intent(this, MonitorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -461,8 +465,9 @@ public class AgentService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
-        if (cursor == null) return;
         measure();
+        reply("{\"t\":\"screen\",\"w\":" + width + ",\"h\":" + height + "}");      // PC 의 배치 그림도 따라 바뀐다
+        if (cursor == null) return;
         clamp();
         place();
     }
@@ -472,7 +477,8 @@ public class AgentService extends AccessibilityService {
         try {
             switch (m.getString("t")) {
                 case "enter":
-                    enter(m.getString("side"), (float) m.optDouble("f", 0.5), (float) m.optDouble("push", 120));
+                    enter(m.getString("side"), (float) m.optDouble("f", 0.5), (float) m.optDouble("push", 120),
+                            m.optString("at", ""), m.optJSONArray("exits"));
                     break;
                 case "leave":
                     leave();
@@ -558,17 +564,20 @@ public class AgentService extends AccessibilityService {
                 .acquire(3000);
     }
 
-    private void enter(String from, float fraction, float push) {
+    private void enter(String side, float fraction, float push, String at, org.json.JSONArray others) {
         measure();
         wake();
         hideKeyboard(true);
-        side = from;
+        home = side.equals("top") ? "bottom" : side.equals("left") ? "right" : side.equals("right") ? "left" : "top";
+        exits.clear();
+        exits.add(home);
+        for (int i = 0; others != null && i < others.length(); i++) exits.add(others.optString(i));
         leavePush = push;
         pushed = 0;
-        switch (side) {
-            case "top": x = fraction * width; y = height - 2; break;
-            case "left": x = width - 2; y = fraction * height; break;
-            case "right": x = 1; y = fraction * height; break;
+        switch (at.isEmpty() ? home : at) {
+            case "bottom": x = fraction * width; y = height - 2; break;
+            case "right": x = width - 2; y = fraction * height; break;
+            case "left": x = 1; y = fraction * height; break;
             default: x = fraction * width; y = 1; break;
         }
         clamp();
@@ -613,17 +622,29 @@ public class AgentService extends AccessibilityService {
         y = Math.max(0, Math.min(height - 1, y));
     }
 
+    /** (x, y) 가 그 변 바깥으로 나간 거리 */
+    private float beyond(String edge, float x, float y) {
+        switch (edge) {
+            case "top": return -y;
+            case "bottom": return y - (height - 1);
+            case "left": return -x;
+            case "right": return x - (width - 1);
+            default: return 0;
+        }
+    }
+
     private void move(float dx, float dy) {
         if (cursor == null) return;
         float nx = x + dx, ny = y + dy;
-        float over;
-        boolean inward;
-        switch (side) {
-            case "top": over = ny - (height - 1); inward = dy < 0; break;
-            case "left": over = nx - (width - 1); inward = dx < 0; break;
-            case "right": over = -nx; inward = dx > 0; break;
-            default: over = -ny; inward = dy > 0; break;
+        float over = 0;
+        for (String edge : exits) {
+            float o = beyond(edge, nx, ny);
+            if (o <= over) continue;
+            over = o;
+            if (!edge.equals(pushing)) pushed = 0;
+            pushing = edge;
         }
+        boolean inward = pushing.equals("top") ? dy > 0 : pushing.equals("bottom") ? dy < 0 : pushing.equals("left") ? dx > 0 : dx < 0;
         x = nx;
         y = ny;
         clamp();
@@ -634,8 +655,8 @@ public class AgentService extends AccessibilityService {
             pushed += over;
             if (pushed >= leavePush) {
                 pushed = 0;
-                float f = side.equals("left") || side.equals("right") ? y / height : x / width;
-                reply("{\"t\":\"edge\",\"f\":" + f + "}");
+                float f = pushing.equals("left") || pushing.equals("right") ? y / height : x / width;
+                reply("{\"t\":\"edge\",\"f\":" + f + (pushing.equals(home) ? "}" : ",\"to\":\"" + pushing + "\"}"));
             }
         } else if (inward) {
             pushed = 0;
