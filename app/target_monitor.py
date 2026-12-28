@@ -37,8 +37,11 @@ def pick_encoder():
     raise RuntimeError("쓸 수 있는 영상 인코더가 없음")
 
 
-def ddagrab_index(width, height):
-    """크기가 일치하는 화면이 하나뿐이면 그 ddagrab 번호. 빠른 캡처를 쓸 수 있다."""
+def ddagrab_index(name, width, height):
+    """모니터의 ddagrab 번호. 빠른 캡처를 쓸 수 있다. 이름으로 못 찾으면 크기가 일치하는 화면이 하나뿐일 때만 쓴다."""
+    names = display.outputs()
+    if name in names:
+        return names.index(name)
     sizes = [display.current(d[0]) for d in display.devices() if d[2]]
     if sum(1 for s in sizes if s and s[2:] == (width, height)) != 1:
         return None
@@ -217,7 +220,7 @@ class MonitorTarget:
             self.encoder = self.encoder or pick_encoder()
             self._check()
             # ddagrab 은 회전 전 화면을 주므로 세로 모드는 gdigrab 을 쓴다
-            index = None if dev["portrait"] else ddagrab_index(rect[2], rect[3])
+            index = None if dev["portrait"] else ddagrab_index(self.name, rect[2], rect[3])
             sock.sendall((json.dumps({"w": rect[2], "h": rect[3], "auto": dev["turn"] == "auto"}) + "\n").encode())
             log.info("보조 모니터 %s 인코더=%s ddagrab=%s", rect, self.encoder, index)
             self.process = subprocess.Popen(capture_command(rect, self.encoder, index), stdin=subprocess.DEVNULL,
