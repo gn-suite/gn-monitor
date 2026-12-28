@@ -337,6 +337,8 @@ def run(ctl, ui_q):
     def pick_mode(name):
         dev = selected()
         dev["mode"] = next(key for key, text in MODE_NAMES.items() if text == name)
+        if dev["mode"] == "monitor" and dev["turn"] == "auto" and dev["screen"]:
+            dev["portrait"] = dev["screen"][0] < dev["screen"][1]       # 켜지기 전부터 지금 돌려 둔 방향으로 그린다
         save_config()
         ctl.start(dev["id"])
         show_device()

@@ -182,6 +182,7 @@ class Layout(tk.Canvas):
         self.spots = {}             # 태블릿 id -> 왼쪽 위 좌표
         self.known = {}             # 태블릿 id -> 그림에 반영한 (자리, 크기)
         self.pending = None
+        self.drawn = None           # 마지막으로 그린 태블릿들의 자리와 크기
         if not self.mons:
             return
         for dev in CFG["devices"]:
@@ -233,10 +234,13 @@ class Layout(tk.Canvas):
                 self.adopt(dev)
             self.known[dev["id"]] = self.state(dev)
             changed = True
-        if changed:
+        if changed or self.drawn != self.look():     # 잠깐 바뀌었다 돌아온 사이에 그렸어도 그림이 옛 크기로 남지 않게
             self.fit()
             self.paint()
         return changed
+
+    def look(self):
+        return [(d["id"], self.spots[d["id"]], size_of(d)) for d in CFG["devices"] if d["id"] in self.spots]
 
     def recall(self):
         """크기만 바뀌었을 때, 전에 모두가 이 크기였던 때의 배치가 있으면 그대로 되돌린다. 되돌렸으면 True"""
@@ -361,6 +365,7 @@ class Layout(tk.Canvas):
 
     def paint(self):
         """세 배로 그려 줄여서 둥근 모서리를 매끈하게 만든다."""
+        self.drawn = self.look()
         k = 3
         w, h = self.size
         image = Image.new("RGB", (w * k, h * k), self.colors["bg"])
