@@ -367,7 +367,7 @@ def run(ctl, ui_q, user32):
             root.after_cancel(speed_save[0])
         speed_save[0] = root.after(500, save_config)
 
-    show_speed = slider(speed_box, "마우스 속도", 20, 300, 100, set_speed)
+    show_speed = slider(speed_box, "마우스 속도", 20, 500, 100, set_speed)
 
     # ---- 앱 페어링 (접근성 / 보조 모니터)
     pair_box = box(extra)
