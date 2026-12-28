@@ -134,7 +134,7 @@ class DebugTarget:
         self.pos = [max(0, min(w, nx)), max(0, min(h, ny))]
         if over > 0 and not buttons:
             self.back += min(over, abs(dy) if side in ("bottom", "top") else abs(dx))
-            if self.back >= CFG["push_out"]:
+            if self.back >= CFG["push_out"] * self.dev["speed"] / 100:
                 self.back = 0
                 # 나가는 자리 (0~1)
                 self.on_edge(self.pos[0] / w if side in ("bottom", "top") else self.pos[1] / h)

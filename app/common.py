@@ -32,7 +32,6 @@ DEFAULTS = {
     "selected": "",                   # 설정 창에서 고른 태블릿의 id
     "push_in": 60,                    # 가장자리를 이만큼 밀면 태블릿으로 넘어감
     "push_out": 50,                   # 태블릿에서 PC 로 돌아올 때
-    "mouse_speed": 1.0,
     "cursor_shape": "arrow",          # 접근성 방식 커서: arrow / dot / ring / cross
     "cursor_color": "#000000",
     "cursor_size": 100,               # %
@@ -49,6 +48,7 @@ DEVICE = {
     "off": False,                     # 사용자가 연결을 끊어 둔 기기. 다시 연결을 누를 때까지 잇지 않는다
     "serial": "",                     # 무선 디버깅으로 쓸 기기 (비우면 다른 태블릿이 쓰지 않는 첫 기기)
     "ip": "", "token": "", "fp": "",  # GN Monitor 앱 페어링
+    "speed": 100,                     # 이 태블릿에서 마우스가 움직이는 속도 % (보조 모니터는 윈도우 속도를 따른다)
     "side": "bottom",                 # 태블릿이 PC 화면의 어느 쪽에 있는지: bottom / top / left / right
     "edge": None,                     # 기기 배치: {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]}
     "monitor_size": "auto",           # 보조 모니터 해상도. auto = 태블릿 화면, auto_half = 그 절반, 또는 "1920x1080"
@@ -83,7 +83,7 @@ def migrate(cfg):
     """예전 설정을 읽어도 페어링과 배치가 그대로 남게 한다."""
     if not cfg.get("devices"):
         cfg["devices"] = [new_device(**{"mode": "debug", **{k: cfg[old] for k, old in LEGACY.items() if old in cfg}})]
-    for old in (*LEGACY.values(), "enter_push", "leave_push", "monitor_scale"):
+    for old in (*LEGACY.values(), "enter_push", "leave_push", "monitor_scale", "mouse_speed"):
         cfg.pop(old, None)
     cfg["devices"] = [{**DEVICE, **d} for d in cfg["devices"]]
     if cfg.get("selected") not in [d["id"] for d in cfg["devices"]]:

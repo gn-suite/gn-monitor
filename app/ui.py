@@ -335,6 +335,40 @@ def run(ctl, ui_q, user32):
     extra = box(inner)
     extra.pack(fill="both", expand=True)
 
+    def slider(parent, name, low, high, value, command):
+        """%를 고르는 막대. 돌려주는 함수로 값만 바꿔 보여 줄 수 있다."""
+        line = field(parent, name)
+        number = label(line, "", MUTED, SMALL, width=44, anchor="e")
+
+        def moved(v):
+            v = int(round(v / 5) * 5)
+            number.configure(text=f"{v}%")
+            command(v)
+
+        bar = ctk.CTkSlider(line, from_=low, to=high, number_of_steps=(high - low) // 5, width=250, height=18, command=moved,
+                            fg_color=DEEP, progress_color=ACCENT, button_color="white", button_hover_color="#dbe7ff")
+        bar.pack(side="left")
+        number.pack(side="left")
+
+        def show(v):
+            bar.set(v)
+            number.configure(text=f"{v}%")
+
+        show(value)
+        return show
+
+    # ---- 마우스 속도 (접근성 / 무선 디버깅)
+    speed_box = box(extra)
+    speed_save = [None]
+
+    def set_speed(value):
+        selected()["speed"] = value         # 넘어가 있을 때도 바로 적용된다
+        if speed_save[0]:
+            root.after_cancel(speed_save[0])
+        speed_save[0] = root.after(500, save_config)
+
+    show_speed = slider(speed_box, "마우스 속도", 20, 300, 100, set_speed)
+
     # ---- 앱 페어링 (접근성 / 보조 모니터)
     pair_box = box(extra)
     line = field(pair_box, "페어링")
@@ -490,23 +524,8 @@ def run(ctl, ui_q, user32):
     shape.set(next(k for k, v in SHAPES.items() if v == CFG["cursor_shape"]))
     shape.pack(side="left")
 
-    def slider(name, low, high, value, command):
-        line = field(cursor_box, name)
-        number = label(line, f"{value}%", MUTED, SMALL, width=44, anchor="e")
-
-        def moved(v):
-            v = int(round(v / 5) * 5)
-            number.configure(text=f"{v}%")
-            command(v)
-
-        bar = ctk.CTkSlider(line, from_=low, to=high, number_of_steps=(high - low) // 5, width=250, height=18, command=moved,
-                            fg_color=DEEP, progress_color=ACCENT, button_color="white", button_hover_color="#dbe7ff")
-        bar.set(value)
-        bar.pack(side="left")
-        number.pack(side="left")
-
-    slider("크기", 50, 300, CFG["cursor_size"], lambda v: set_cursor("cursor_size", v))
-    slider("투명도", 0, 80, 100 - CFG["cursor_alpha"], lambda v: set_cursor("cursor_alpha", 100 - v))
+    slider(cursor_box, "크기", 50, 300, CFG["cursor_size"], lambda v: set_cursor("cursor_size", v))
+    slider(cursor_box, "투명도", 0, 80, 100 - CFG["cursor_alpha"], lambda v: set_cursor("cursor_alpha", 100 - v))
     line = field(cursor_box, "색상")
     for color in COLORS:
         swatches[color] = ctk.CTkButton(line, text="", width=26, height=26, corner_radius=13, fg_color=color, hover_color=color,
@@ -531,8 +550,11 @@ def run(ctl, ui_q, user32):
         modes.set(MODE_NAMES[kind])
         about.configure(text=next(text for key, _, text in MODES if key == kind))
         pair_hint.configure(text="바꿀 때만 입력" if dev["token"] else "태블릿 앱에 표시됨")
-        for w in (monitor_box, pair_box, driver_box, debug_box, cursor_box):
+        for w in (speed_box, monitor_box, pair_box, driver_box, debug_box, cursor_box):
             w.pack_forget()
+        if kind != "monitor":
+            show_speed(dev["speed"])
+            speed_box.pack(fill="x")
         if kind == "debug":
             chosen.set(f"{dev['name']} ({dev['serial']})" if dev["serial"] else AUTO)
             debug_box.pack(fill="x")

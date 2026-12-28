@@ -303,7 +303,8 @@ class Controller:
         return True
 
     def move(self, dx, dy):
-        sp = CFG["mouse_speed"]
+        dev = self.device(self.active)
+        sp = dev["speed"] / 100 if dev else 1
         fx, fy = dx * sp + self.residual[0], dy * sp + self.residual[1]
         ix, iy = int(fx), int(fy)
         self.residual = [fx - ix, fy - iy]

@@ -207,7 +207,7 @@ class AccessTarget:
     def enter(self, side, fraction):
         self.mods = 0
         self.composer.flush()
-        self._send({"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"]})
+        self._send({"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"] * self.dev["speed"] / 100})
 
     def leave(self):
         self.mods = 0
