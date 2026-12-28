@@ -52,18 +52,24 @@ def ddagrab_index(width, height):
 
 def capture_command(rect, encoder, index):
     x, y, w, h = rect
+    # 그냥 바꾸면 BT.601 이 되는데 태블릿은 BT.709 로 풀어서 색이 틀어진다
+    bt709 = "scale=out_color_matrix=bt709:out_range=tv"
+    marks = "aud=insert:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"
     if index is not None:
         source = ["-f", "lavfi", "-i", f"ddagrab=output_idx={index}:framerate=60"]
-        convert = [] if encoder == "h264_nvenc" else ["-vf", "hwdownload,format=bgra,format=nv12"]
+        if encoder == "h264_nvenc":     # 인코더가 직접 색을 바꾼다
+            convert, marks = [], "aud=insert"
+        else:
+            convert = ["-vf", f"hwdownload,format=bgra,{bt709},format=nv12"]
     else:
         source = ["-f", "gdigrab", "-framerate", "60", "-offset_x", str(x), "-offset_y", str(y),
                   "-video_size", f"{w}x{h}", "-draw_mouse", "1", "-i", "desktop"]
-        convert = ["-pix_fmt", "nv12" if encoder != "libx264" else "yuv420p"]
+        convert = ["-vf", f"{bt709},format={'nv12' if encoder != 'libx264' else 'yuv420p'}"]
     rate = f"{max(12, min(40, w * h // 100000))}M"
     return ([FFMPEG, "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer"] + source + convert +
             ["-c:v", encoder] + ENCODERS[encoder] +
             ["-bf", "0", "-g", "120", "-b:v", rate, "-maxrate", rate, "-bufsize", "2M",
-             "-bsf:v", "h264_metadata=aud=insert", "-flush_packets", "1", "-f", "h264", "pipe:1"])
+             "-bsf:v", f"h264_metadata={marks}", "-flush_packets", "1", "-f", "h264", "pipe:1"])
 
 
 class MonitorTarget:
