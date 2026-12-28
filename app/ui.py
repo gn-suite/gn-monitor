@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageTk
 import display
 import updater
 from common import APK, APP_DIR, CFG, DEVICE, FROZEN, PACKAGE, ROOT, VERSION, adb, devices, log, new_device, save_config, title
-from layout import Layout, SIDE_NAMES, size_of
+from layout import Layout, SIDE_NAMES, doors, size_of
 
 # 바탕 / 패널 / 패널 안의 칸 / 입력칸 / 선 / 고른 항목
 BG, PANEL, FIELD, DEEP, LINE, CHOSEN = "#1e1f22", "#2b2d31", "#383a40", "#1e1f22", "#3a3c42", "#263146"
@@ -681,7 +681,8 @@ def run(ctl, ui_q):
     def describe():
         dev = selected()
         hint = "이 자리에 보조 화면이 붙습니다" if dev["mode"] == "monitor" else "초록 선에서 마우스를 밀면 넘어갑니다"
-        where.configure(text=f"{title(dev)}: {SIDE_NAMES[dev['side']]}  ·  {hint}")
+        sides = dict.fromkeys([dev["side"], *(d[1] for d in doors(dev, layout.mons))])
+        where.configure(text=f"{title(dev)}: {', '.join(SIDE_NAMES[s] for s in sides)}  ·  {hint}")
 
     def apply_layout(dev):
         ctl.leave()

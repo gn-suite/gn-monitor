@@ -17,7 +17,7 @@ import share
 import ui
 from common import CFG, VERSION, log, title
 from keymap import VK_END, VK_F12
-from layout import across, beside, pace
+from layout import HOME, across, beside, doors, pace, place_on, size_of
 from target_access import AccessTarget, taking
 from target_debug import DebugTarget
 from target_monitor import MonitorTarget
@@ -158,7 +158,7 @@ class Controller:
         """지금 조작 중인 태블릿의 연결"""
         return self.targets.get(self.active)
 
-    def enter(self, ident, edge_point, fraction=0.5):
+    def enter(self, ident, edge_point, fraction=0.5, into=None):
         with self.lock:
             if self.remote or not self.ready(ident):
                 return
@@ -171,7 +171,7 @@ class Controller:
             self.active = self.last = ident
             self.remote = True
             self.buttons = 0
-            self._enter_target(dev, fraction)
+            self._enter_target(dev, fraction, into)
             effect.play(*edge_point, True)
             self.ui_q.put(("remote", title(dev)))
             log.info("-> %s", title(dev))
@@ -182,19 +182,34 @@ class Controller:
             return version_tuple(d["app"]) >= (1, 1, 8)
         return [n for n in beside(dev, list(CFG["devices"])) if able(dev) and able(n[1]) and self.ready(n[1]["id"])]
 
+    def doors(self, dev, rects):
+        """dev 가 붙여 둔 변 말고도 PC 와 드나들 수 있는 곳들. 1.1.8 보다 오래된 앱은 한 변으로만 드나든다."""
+        return doors(dev, rects) if version_tuple(dev["app"]) >= (1, 1, 8) else []
+
     def _enter_target(self, dev, fraction, at=None):
         if isinstance(self.target, AccessTarget):
-            self.target.enter(dev["side"], fraction, at, sorted({n[0] for n in self.neighbors(dev)}))
+            exits = {n[0] for n in self.neighbors(dev)} | {HOME[d[1]] for d in self.doors(dev, monitor_rects())}
+            self.target.enter(dev["side"], fraction, at, sorted(exits - {HOME[dev["side"]]}))
         else:
             self.target.enter(dev["side"], fraction)
 
     def hop(self, ident, edge, fraction):
-        """태블릿에서 옆 태블릿으로 바로 넘어간다."""
+        """태블릿에서 PC 쪽이 아닌 변을 밀었다. 거기 맞닿은 옆 태블릿이나 모니터로 넘어간다."""
         with self.lock:
             if not self.remote or ident != self.active or self.buttons:
                 return
             dev = self.device(ident)
-            to = across(dev, edge, fraction, self.neighbors(dev))
+            tablets = self.neighbors(dev)
+            axis = 0 if edge in ("bottom", "top") else 1
+            along = dev["monitor_pos"][axis] + fraction * size_of(dev)[axis]
+            gates = [d for d in self.doors(dev, monitor_rects()) if HOME[d[1]] == edge]
+            if gates:
+                gate = min(gates, key=lambda d: max(d[2] - along, along - d[3], 0))
+                away = max(gate[2] - along, along - gate[3], 0)
+                if all(max(n[3] - along, along - n[4], 0) >= away for n in tablets if n[0] == edge):
+                    self.leave(ident, point=self.inner(gate, along))
+                    return
+            to = across(dev, edge, fraction, tablets)
             if not to:
                 return
             other, into, place = to
@@ -206,10 +221,29 @@ class Controller:
             self.ui_q.put(("remote", title(other)))
             log.info("-> %s (%s 에서)", title(other), title(dev))
 
+    @staticmethod
+    def inner(gate, along):
+        """맞닿은 곳 gate 에서 along 자리의 바로 안쪽 PC 좌표"""
+        (left, top, right, bottom), side, first, last = gate
+        along = round(max(first, min(last, along)))
+        return {"bottom": (along, bottom - 8), "top": (along, top + 8),
+                "right": (right - 8, along), "left": (left + 8, along)}[side]
+
+    def twins(self, dev, rects):
+        """붙여 둔 변과 같은 쪽에서 모니터 여러 개에 걸쳐 있으면 그 모두, 아니면 빈 목록"""
+        edge = dev["edge"]
+        more = [d for d in self.doors(dev, rects) if d[1] == dev["side"]]
+        return [(tuple(edge["monitor"]), edge["side"], *edge["range"]), *more] if more and edge["side"] == dev["side"] else []
+
     def exit_point(self, dev, fraction):
         """태블릿 가장자리의 fraction(0~1) 자리로 나왔을 때 PC 커서가 나타날 자리. 들어갈 때의 반대 계산이다."""
         side, edge = dev["side"], dev["edge"]
         rects = monitor_rects()
+        gates = [g for g in self.twins(dev, rects) if g[0] in rects]
+        if gates:
+            axis = 0 if side in ("bottom", "top") else 1
+            along = dev["monitor_pos"][axis] + fraction * size_of(dev)[axis]
+            return self.inner(min(gates, key=lambda g: max(g[2] - along, along - g[3], 0)), along)
         if edge and edge["side"] == side and tuple(edge["monitor"]) in rects:
             left, top, right, bottom = edge["monitor"]
             first, last = edge["range"]
@@ -221,14 +255,15 @@ class Controller:
         return {"bottom": (along, bottom - 8), "top": (along, top + 8),
                 "right": (right - 8, along), "left": (left + 8, along)}[side]
 
-    def leave(self, ident=None, fraction=None):
-        """PC 로 돌아온다. ident 를 주면 그 태블릿을 조작 중일 때만. fraction 은 태블릿에서 나온 자리."""
+    def leave(self, ident=None, fraction=None, point=None):
+        """PC 로 돌아온다. ident 를 주면 그 태블릿을 조작 중일 때만. fraction 은 태블릿에서 나온 자리, point 는 나타날 PC 좌표."""
         with self.lock:
             if not self.remote or (ident and ident != self.active):
                 return
             self.remote = False
             if fraction is not None:
                 self.ret = self.exit_point(self.device(self.active), fraction)
+            self.ret = point or self.ret
             if self.target:
                 self.target.leave()
             self.active = None
@@ -239,10 +274,25 @@ class Controller:
             log.info("-> PC")
 
     def edge_at(self, dev, x, y, monitor):
-        """(x, y) 가 dev 를 붙여 둔 가장자리면 (바깥으로 민 양, 돌아올 자리, 가장자리에서의 위치 0~1), 아니면 None"""
+        """(x, y) 가 dev 와 맞닿은 가장자리면 (바깥으로 민 양, 돌아올 자리, 들어갈 자리 0~1, 들어갈 변), 아니면 None"""
+        hit = self.main_edge(dev, x, y, monitor)
+        if hit:
+            over, inward, fraction = hit
+            if self.twins(dev, monitor_rects()):    # 여러 모니터에 걸쳐 있으면 그림에 놓인 자리 그대로 들어간다
+                fraction = place_on(dev, dev["side"], inward[0 if dev["side"] in ("bottom", "top") else 1])
+            return over, inward, fraction, None
+        for _, side, first, last in self.doors(dev, [monitor]):
+            over, inward = self.pushed(side, x, y, monitor)
+            along = inward and inward[0 if side in ("bottom", "top") else 1]
+            if inward and first <= along <= last:
+                return max(0, over), inward, place_on(dev, side, along), HOME[side]
+        return None
+
+    @staticmethod
+    def pushed(side, x, y, monitor):
+        """monitor 의 side 쪽 끝이면 (바깥으로 민 양, 안쪽 자리), 아니면 (0, None)"""
         left, top, right, bottom = monitor
         cx, cy = max(left, min(right - 1, x)), max(top, min(bottom - 1, y))
-        side = dev["side"]
         over, beyond, inward = {
             "bottom": (y - (bottom - 1), (cx, bottom), (cx, bottom - 8)),
             "top": (top - y, (cx, top - 1), (cx, top + 8)),
@@ -250,8 +300,17 @@ class Controller:
             "left": (left - x, (left - 1, cy), (left + 8, cy)),
         }[side]
         if over < -3 or user32.MonitorFromPoint(wintypes.POINT(*beyond), 0):
+            return 0, None
+        return over, inward
+
+    def main_edge(self, dev, x, y, monitor):
+        """(x, y) 가 dev 를 붙여 둔 가장자리면 (바깥으로 민 양, 돌아올 자리, 가장자리에서의 위치 0~1), 아니면 None"""
+        left, top, right, bottom = monitor
+        side = dev["side"]
+        over, inward = self.pushed(side, x, y, monitor)
+        if not inward:
             return None
-        along = cx if side in ("bottom", "top") else cy
+        along = inward[0 if side in ("bottom", "top") else 1]
         edge = dev["edge"]
         if edge and edge["side"] == side:
             # 기기 배치에서 정한 모니터의 맞닿은 구간에서만 넘어간다
@@ -279,7 +338,7 @@ class Controller:
         if not hit:
             self.push = 0
             return False
-        over, inward, fraction = hit
+        over, inward, fraction, into = hit
         if dev["id"] != self.pushing or now - self.push_time > 1:
             self.push = 0
         self.pushing = dev["id"]
@@ -290,7 +349,7 @@ class Controller:
         if self.push < CFG["push_in"]:
             return False
         self.push = 0
-        self.enter(dev["id"], inward, fraction)
+        self.enter(dev["id"], inward, fraction, into)
         return self.remote
 
     # ---- 마우스

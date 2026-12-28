@@ -105,6 +105,27 @@ def contact(mons, x, y, w, h):
 HOME = {"bottom": "top", "top": "bottom", "left": "right", "right": "left"}     # PC 의 어느 쪽에 있는지 -> PC 와 맞닿은 태블릿의 변
 
 
+def doors(dev, mons):
+    """붙여 둔 변(dev["edge"]) 말고도 맞닿은 모니터 변들 [(모니터, 방향, 구간 시작, 끝)]. 모서리에 놓으면 두 모니터에 닿는다."""
+    edge, out = dev["edge"], []
+    if dev["mode"] != "access" or not dev["monitor_pos"] or not edge:
+        return out
+    (x, y), (w, h) = dev["monitor_pos"], size_of(dev)
+    for m in mons:
+        l, t, r, b = m
+        for side, gap in (("bottom", y - b), ("top", t - y - h), ("right", x - r), ("left", l - x - w)):
+            a, z = (max(l, x), min(r, x + w)) if side in ("bottom", "top") else (max(t, y), min(b, y + h))
+            if gap == 0 and z - a >= 40 and (list(m), side) != (list(edge["monitor"]), edge["side"]):
+                out.append((tuple(m), side, a, z - 1))
+    return out
+
+
+def place_on(dev, side, along):
+    """PC 의 side 쪽에 놓인 dev 에서, 화면 좌표 along 이 맞닿은 변의 어디인지 0~1"""
+    axis = 0 if side in ("bottom", "top") else 1
+    return max(0, min(1, (along - dev["monitor_pos"][axis]) / size_of(dev)[axis]))
+
+
 def beside(dev, devices):
     """그림에서 dev 와 맞닿은 태블릿들 [(내 변, 태블릿, 그쪽 변, 구간 시작, 끝)]. PC 쪽 변은 PC 로 돌아오는 데 쓰므로 뺀다."""
     out = []
@@ -375,6 +396,10 @@ class Layout(tk.Canvas):
                 p, q = {"bottom": ((a, b), (z, b)), "top": ((a, t), (z, t)),
                         "left": ((l, a), (l, z)), "right": ((r, a), (r, z))}[edge["side"]]
                 green(p, q, edge["side"] in ("bottom", "top"))
+                for (l, t, r, b), side, a, z in doors(dev, self.mons):
+                    p, q = {"bottom": ((a, b), (z, b)), "top": ((a, t), (z, t)),
+                            "left": ((l, a), (l, z)), "right": ((r, a), (r, z))}[side]
+                    green(p, q, side in ("bottom", "top"))
         for dev in CFG["devices"] if not self.drag else ():     # 태블릿끼리 바로 넘어가는 곳
             for edge, _, _, a, z in beside(dev, CFG["devices"]):
                 (x, y), (wide, high) = dev["monitor_pos"], size_of(dev)
