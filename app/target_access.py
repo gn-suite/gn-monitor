@@ -18,8 +18,8 @@ from keymap import ANDROID, CHARS, META, MODS, NUMPAD, VK_CAPITAL, VK_HANGUL
 PORT, DISCOVERY_PORT = 47800, 47801
 
 
-def discover(timeout=1.2):
-    """같은 와이파이에서 GN Monitor 앱이 켜진 기기들 {IP: 모델 이름}"""
+def discover(timeout=1.2, host=""):
+    """같은 와이파이에서 GN Monitor 앱이 켜진 기기들 {IP: 모델 이름}. host 가 있으면 그 주소에도 직접 물어본다."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.settimeout(timeout)
@@ -29,12 +29,14 @@ def discover(timeout=1.2):
             targets.add(ip.rsplit(".", 1)[0] + ".255")
     except OSError:
         pass
+    if host:
+        targets.add(host)
     found = {}
     try:
         for t in targets:
             try:
                 s.sendto(b"TABMOUSE?", (t, DISCOVERY_PORT))
-            except OSError:
+            except (OSError, TypeError, UnicodeError):      # 뒤의 둘은 주소를 잘못 적었을 때 난다
                 pass
         while True:
             data, addr = s.recvfrom(128)
@@ -129,7 +131,7 @@ def connect(dev, code=None, **extra):
     def candidates():
         if dev["ip"]:
             yield dev["ip"], ""
-        for ip, model in list(discover().items())[:12]:
+        for ip, model in list(discover(host=dev["host"]).items())[:12]:
             if ip != dev["ip"]:
                 yield ip, model
 

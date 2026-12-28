@@ -50,6 +50,7 @@ DEVICE = {
     "app": "",                        # 태블릿에 깔린 GN Monitor 앱 버전 (연결하면 알려 준다. "0" 은 알려 주지 않는 1.1.3 이하)
     "serial": "",                     # 무선 디버깅으로 쓸 기기 (비우면 다른 태블릿이 쓰지 않는 첫 기기)
     "ip": "", "token": "", "fp": "",  # GN Monitor 앱 페어링
+    "host": "",                       # 사용자가 적은 태블릿 주소. 자동 검색이 닿지 않는 네트워크(Tailscale 같은 VPN)에서 쓴다
     "speed": 100,                     # 이 태블릿에서 마우스가 움직이는 속도 % (보조 모니터는 윈도우 속도를 따른다)
     "side": "bottom",                 # 태블릿이 PC 화면의 어느 쪽에 있는지: bottom / top / left / right
     "edge": None,                     # 기기 배치: {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]}
