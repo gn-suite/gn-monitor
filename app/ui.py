@@ -97,7 +97,7 @@ def draw_cursor(size):
     return image.resize((size, size), Image.LANCZOS)
 
 
-def run(ctl, ui_q, user32):
+def run(ctl, ui_q):
     ctk.set_appearance_mode("dark")
     root = ctk.CTk(fg_color=BG)
     root.title("GN Monitor" if FROZEN else "GN Monitor (시험판)")
@@ -738,14 +738,6 @@ def run(ctl, ui_q, user32):
     root.protocol("WM_DELETE_WINDOW", root.iconify)
 
     # ---------------------------------------------------------------- 알림
-    def cover(x, y):
-        """태블릿을 쓰는 동안 PC 커서를 숨기는, 눈에 보이지 않는 작은 창. 커서가 이 위에 세워져 있다."""
-        win = tk.Toplevel(root, bg="black", cursor="none")
-        win.overrideredirect(True)
-        win.attributes("-topmost", True, "-alpha", 0.005)       # 완전히 투명하면 마우스가 창을 통과해 커서가 보인다
-        win.geometry(f"32x32+{x - 16}+{y - 16}")
-        return win
-
     def overlay(text, w, h):
         """오른쪽 위에 잠깐 뜨는, 모서리가 둥근 알림"""
         win = tk.Toplevel(root, bg="#010203")
@@ -828,11 +820,6 @@ def run(ctl, ui_q, user32):
                     if not root.winfo_exists():
                         return False
                 elif kind == "remote":
-                    close("remote")
-                    close("toast")
-                    if val:
-                        wins["remote"] = cover(*ctl.park)
-                        user32.SetCursorPos(*ctl.park)
                     root.title(f"{val} 제어 중 - GN Monitor" if val else "GN Monitor")     # 작업 표시줄에서도 보인다
                 elif kind == "toast":
                     close("toast")

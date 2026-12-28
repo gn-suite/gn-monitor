@@ -160,13 +160,13 @@ class Controller:
                 return
             dev = self.device(ident)
             self.ret = edge_point
-            mon = monitor_rects()
-            primary = next((r for r in mon if r[0] == 0 and r[1] == 0), mon[0])
-            self.park = ((primary[0] + primary[2]) // 2, (primary[1] + primary[3]) // 2)
+            # PC 커서는 넘어간 자리(화면 끝)에 그대로 세워 둔다. 훅은 화면 밖으로 민 거리도 알려 준다
+            at = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(at))
+            self.park = (at.x, at.y)
             self.active = self.last = ident
             self.remote = True
             self.buttons = 0
-            user32.SetCursorPos(*self.park)
             self.target.enter(dev["side"], fraction)
             effect.play(*edge_point, True)
             self.ui_q.put(("remote", title(dev)))
@@ -411,7 +411,7 @@ def main():
     ui_q = queue.Queue()
     share.notify = lambda text: ui_q.put(("toast", text))
     threading.Thread(target=share.watch, daemon=True).start()
-    ui.run(Controller(ui_q), ui_q, user32)
+    ui.run(Controller(ui_q), ui_q)
     log.info("종료")
 
 
