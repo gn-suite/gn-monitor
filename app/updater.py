@@ -23,23 +23,28 @@ def version_tuple(text):
 
 
 def check():
-    """새 버전이 있으면 {"version", "url", "digest"}, 최신이면 None. 문제가 있으면 RuntimeError."""
+    """(PC 프로그램의 새 버전 {"version", "url", "digest"} 또는 최신이면 None, 가장 새 태블릿 앱 버전). 문제가 있으면 RuntimeError."""
     try:
-        with _open(f"https://api.github.com/repos/{REPO}/releases/latest", "application/vnd.github+json", 20) as r:
-            release = json.load(r)
+        with _open(f"https://api.github.com/repos/{REPO}/releases?per_page=50", "application/vnd.github+json", 20) as r:
+            releases = json.load(r)
     except urllib.error.HTTPError as e:
         if e.code in (403, 429):        # 토큰 없이는 한 인터넷 주소에서 1시간에 60번까지
             raise RuntimeError("확인을 너무 자주 했습니다. 잠시 뒤에 다시 하세요")
         raise RuntimeError(f"GitHub 오류 {e.code}")
     except OSError as e:
         raise RuntimeError(f"연결 실패: {e}")
-    version = release.get("tag_name", "").lstrip("v")
-    if version_tuple(version) <= version_tuple(VERSION):
-        return None
-    for asset in release.get("assets", []):
-        if asset["name"] == f"GNMonitor-{version}.zip":
-            return {"version": version, "url": asset["url"], "digest": asset.get("digest") or ""}
-    return None
+    program, app = None, "0"
+    for release in releases:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        version = release.get("tag_name", "").lstrip("v")
+        for asset in release.get("assets", []):
+            if asset["name"] == f"GNMonitor-{version}.zip" and version_tuple(version) > version_tuple(program["version"] if program else VERSION):
+                program = {"version": version, "url": asset["url"], "digest": asset.get("digest") or ""}
+            # 앱은 바뀐 릴리스에만 붙는다
+            if asset["name"] == f"GNMonitor-{version}.apk" and version_tuple(version) > version_tuple(app):
+                app = version
+    return program, app
 
 
 def download(update):

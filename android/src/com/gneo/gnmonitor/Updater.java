@@ -1,0 +1,212 @@
+package com.gneo.gnmonitor;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+
+/** 앱 업데이트: 공개 저장소의 릴리스에서 새 APK 를 찾아 받고, 안드로이드의 설치 창을 띄운다. */
+final class Updater {
+    private static final String REPO = "gn-suite/gn-monitor", ACTION = "com.gneo.gnmonitor.INSTALLED";
+    private static final long EVERY = 60 * 60 * 1000;       // 토큰 없이는 한 인터넷 주소에서 1시간에 60번까지
+    private static final int LIMIT = 50 << 20;
+
+    private final Activity activity;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean checking, busy, waitingAllow, asked;
+    private String message = "";
+
+    private final BroadcastReceiver result = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            int code = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (code == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent ask = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                asked = true;
+                if (ask != null) activity.startActivity(ask);
+                return;
+            }
+            busy = false;
+            Log.i("GNMonitor", "update: " + code + " " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            message = code == PackageInstaller.STATUS_SUCCESS || code == PackageInstaller.STATUS_FAILURE_ABORTED ? "" : "설치하지 못했습니다. 다시 누르세요";
+        }
+    };
+
+    Updater(Activity activity) {
+        this.activity = activity;
+        IntentFilter filter = new IntentFilter(ACTION);
+        if (Build.VERSION.SDK_INT >= 33) activity.registerReceiver(result, filter, Context.RECEIVER_NOT_EXPORTED);
+        else activity.registerReceiver(result, filter, "com.gneo.gnmonitor.permission.SELF", null);
+    }
+
+    void close() {
+        activity.unregisterReceiver(result);
+    }
+
+    static String installed(Context c) {
+        try {
+            return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "0";
+        }
+    }
+
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int d = number(x, i) - number(y, i);
+            if (d != 0) return d > 0;
+        }
+        return false;
+    }
+
+    private static int number(String[] parts, int i) {
+        try {
+            return i < parts.length ? Integer.parseInt(parts[i]) : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private SharedPreferences prefs() {
+        return activity.getSharedPreferences("update", Context.MODE_PRIVATE);
+    }
+
+    /** 버튼에 쓸 글자. 최신이면 빈 글자. */
+    String label() {
+        String found = prefs().getString("version", "");
+        if (!newer(found, installed(activity))) return "";
+        return busy ? "받는 중…" : !message.isEmpty() ? message : "새 버전 v" + found + "  ·  업데이트";
+    }
+
+    /** 화면을 열 때 부른다. */
+    void resume() {
+        if (asked) {            // 설치 창이 결과를 알리지 않고 닫히는 기기에서도 다시 누를 수 있게
+            asked = false;
+            main.postDelayed(() -> busy = false, 5000);
+        }
+        if (waitingAllow) {
+            waitingAllow = false;
+            if (activity.getPackageManager().canRequestPackageInstalls()) install();
+        }
+        long now = System.currentTimeMillis(), last = prefs().getLong("checked", 0);
+        if (checking || now >= last && now - last < EVERY) return;
+        checking = true;
+        new Thread(() -> {
+            try {
+                find();
+            } catch (Exception e) {
+                Log.i("GNMonitor", "update check: " + e);
+            }
+            main.post(() -> checking = false);
+        }).start();
+    }
+
+    /** APK 는 태블릿 앱이 바뀐 릴리스에만 붙으므로 목록에서 가장 높은 것을 찾는다. */
+    private void find() throws Exception {
+        JSONArray list = new JSONArray(new String(get("https://api.github.com/repos/" + REPO + "/releases?per_page=50", "application/vnd.github+json"), "UTF-8"));
+        String version = "", url = "", digest = "";
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject release = list.getJSONObject(i);
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+            String v = release.getString("tag_name").replaceFirst("^v", "");
+            JSONArray assets = release.getJSONArray("assets");
+            for (int j = 0; j < assets.length(); j++) {
+                JSONObject a = assets.getJSONObject(j);
+                if (a.getString("name").equals("GNMonitor-" + v + ".apk") && newer(v, version)) {
+                    version = v;
+                    url = a.getString("browser_download_url");
+                    digest = a.optString("digest", "");
+                }
+            }
+        }
+        prefs().edit().putString("version", version).putString("url", url).putString("digest", digest)
+                .putLong("checked", System.currentTimeMillis()).apply();
+    }
+
+    private static byte[] get(String address, String accept) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        c.setRequestProperty("Accept", accept);
+        c.setRequestProperty("User-Agent", "GNMonitor-app");
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] part = new byte[1 << 16];
+            for (int n; (n = in.read(part)) > 0; ) {
+                out.write(part, 0, n);
+                if (out.size() > LIMIT) throw new IOException("too large");
+            }
+            return out.toByteArray();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    void install() {
+        if (busy) return;
+        if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            waitingAllow = true;        // 허용하고 돌아오면 이어서 설치한다
+            activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));
+            return;
+        }
+        busy = true;
+        message = "";
+        String url = prefs().getString("url", ""), digest = prefs().getString("digest", "");
+        new Thread(() -> {
+            try {
+                byte[] apk = get(url, "application/octet-stream");
+                StringBuilder sum = new StringBuilder("sha256:");
+                for (byte b : MessageDigest.getInstance("SHA-256").digest(apk)) sum.append(String.format("%02x", b & 0xff));
+                if (!sum.toString().equals(digest)) throw new IOException("digest");
+                commit(apk);
+            } catch (Exception e) {
+                Log.i("GNMonitor", "update: " + e);
+                main.post(() -> {
+                    busy = false;
+                    message = "받지 못했습니다. 다시 누르세요";
+                });
+            }
+        }).start();
+    }
+
+    /** 서명 키가 지금 앱과 다르면 안드로이드가 설치를 거절한다. */
+    private void commit(byte[] apk) throws IOException {
+        PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
+        for (PackageInstaller.SessionInfo old : installer.getMySessions()) installer.abandonSession(old.getSessionId());
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(activity.getPackageName());
+        int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            try (OutputStream out = session.openWrite("app", 0, apk.length)) {
+                out.write(apk);
+                session.fsync(out);
+            }
+            Intent done = new Intent(ACTION).setPackage(activity.getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            session.commit(PendingIntent.getBroadcast(activity, id, done, flags).getIntentSender());
+        }
+    }
+}

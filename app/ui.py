@@ -214,6 +214,16 @@ def run(ctl, ui_q):
     def healthy(text):
         return "연결됨" in text or "켜짐" in text
 
+    newest_app = ["0"]          # 가장 새 태블릿 앱 버전
+
+    def app_old(dev):
+        return bool(dev["app"]) and updater.version_tuple(dev["app"]) < updater.version_tuple(newest_app[0])
+
+    def app_notice(dev):
+        if dev["app"] == "0":       # 앱에 업데이트 버튼이 없던 때
+            return f"태블릿 앱 새 버전 v{newest_app[0]}: 태블릿에서 github.com/gn-suite/gn-monitor/releases 를 열어 받으세요"
+        return f"태블릿 앱 새 버전 v{newest_app[0]}: 태블릿에서 GN Monitor 앱을 열고 「업데이트」를 누르세요"
+
     def kind_text(dev):
         return MODE_NAMES[dev["mode"]] + (f" · {dev['name']}" if dev["alias"] else "")
 
@@ -301,6 +311,7 @@ def run(ctl, ui_q):
     link.pack(side="right", padx=(0, 6))
     detail = label(inner, "", MUTED, SMALL, wraplength=370, justify="left", anchor="w")
     detail.pack(fill="x", pady=(2, 8))
+    app_line = label(inner, "", WARN, SMALL, wraplength=370, justify="left", anchor="w")
 
     line = field(inner, "별칭")
     alias = entry(line, 220, "이름 붙이기")
@@ -684,7 +695,7 @@ def run(ctl, ui_q):
     def check_update(manual=False):
         def work():
             try:
-                found = updater.check()
+                found, newest_app[0] = updater.check()
             except RuntimeError as e:
                 message = str(e)
                 if manual:
@@ -765,7 +776,7 @@ def run(ctl, ui_q):
             if busy and dev["mode"] == "debug":
                 text = target.fx.status
             using = ctl.remote and ctl.active == dev["id"]      # 마우스가 지금 이 태블릿에 있다
-            now = (dev["name"], text, dev["tablet_size"], dev["off"], busy, using)
+            now = (dev["name"], text, dev["tablet_size"], dev["off"], busy, using, app_old(dev))
             if dev["id"] not in row_parts or seen.get(dev["id"]) == now:
                 continue
             renamed = dev["id"] in seen and seen[dev["id"]][0] != dev["name"]
@@ -776,7 +787,8 @@ def run(ctl, ui_q):
             good = healthy(text)
             _, mark, _, kind = row_parts[dev["id"]]
             mark.configure(text_color=MUTED if dev["off"] else ACCENT if using else OK if good else WARN)
-            kind.configure(text="제어 중" if using else kind_text(dev), text_color=ACCENT if using else MUTED)
+            kind.configure(text="제어 중" if using else "앱 업데이트 필요" if app_old(dev) else kind_text(dev),
+                           text_color=ACCENT if using else WARN if app_old(dev) else MUTED)
             if dev["id"] == CFG["selected"]:
                 link.configure(text="연결" if dev["off"] or busy else "연결 끊기")
                 if dev["off"]:
@@ -786,6 +798,11 @@ def run(ctl, ui_q):
                 else:
                     pill.configure(text="연결됨" if good else "대기 중", text_color=OK if good else WARN, fg_color=OK_BG if good else WARN_BG)
                 detail.configure(text="PC로 돌아오기: 태블릿 끝으로 밀기 또는 Ctrl+Alt+F12" if using else text)
+                if app_old(dev):
+                    app_line.configure(text=app_notice(dev))
+                    app_line.pack(fill="x", pady=(0, 8), after=detail)
+                else:
+                    app_line.pack_forget()
                 if dev["mode"] == "monitor":
                     fill_sizes()
                     if display.installed():

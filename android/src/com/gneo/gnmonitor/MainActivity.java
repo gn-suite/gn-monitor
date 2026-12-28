@@ -33,7 +33,8 @@ public class MainActivity extends Activity {
             WARN = Color.rgb(240, 178, 50);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView dot, status, code, hint;
-    private Button open;
+    private Button open, update;
+    private Updater updater;
     private LinearLayout pcs, pcCard, options;
     private String shown = "";
 
@@ -168,12 +169,14 @@ public class MainActivity extends Activity {
         title.setText("GN Monitor");
         page.addView(title, spaced(-2, 12));
         TextView version = text(13, MUTED, false);
-        String name = "";
-        try {
-            name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (PackageManager.NameNotFoundException ignored) { }
-        version.setText("지엔 모니터  ·  v" + name);
+        version.setText("지엔 모니터  ·  v" + Updater.installed(this));
         page.addView(version, spaced(-2, 2));
+        updater = new Updater(this);
+        update = small("", ACCENT, Color.WHITE, v -> { updater.install(); showUpdate(); });
+        LinearLayout.LayoutParams at = spaced(-2, 14);
+        at.height = dp(42);
+        page.addView(update, at);
+        showUpdate();
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -228,6 +231,12 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    private void showUpdate() {
+        String now = updater.label();
+        update.setVisibility(now.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!now.contentEquals(update.getText())) update.setText(now);
+    }
+
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
@@ -241,6 +250,7 @@ public class MainActivity extends Activity {
             open.setVisibility(on ? View.GONE : View.VISIBLE);
             options.setVisibility(on ? View.VISIBLE : View.GONE);
             showPcs();
+            showUpdate();
             handler.postDelayed(this, 1000);
         }
     };
@@ -249,6 +259,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         visible = true;
+        updater.resume();
         handler.post(refresh);
         // 캡처를 PC 로 보내려면 사진 권한이 필요하다. 한 번만 묻는다.
         String photos = Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE";
@@ -263,6 +274,12 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request, names, results);
         if (AgentService.self != null) AgentService.self.photosAllowed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        updater.close();
     }
 
     @Override

@@ -268,7 +268,7 @@ public class AgentService extends AccessibilityService {
                 leave();        // 앞 연결이 남긴 커서나 눌린 버튼을 정리한다
                 keepAwake(client != null);
             });
-            write(s, new JSONObject().put("ok", true).put("token", token).put("c", proof[0]).toString());
+            write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof[0]).toString());
             String line;
             while ((line = readLine(in)) != null) {
                 JSONObject msg = new JSONObject(line);
@@ -295,7 +295,7 @@ public class AgentService extends AccessibilityService {
     private void video(SSLSocket s, String token, String proof) throws Exception {
         s.setSoTimeout(30000);
         measure();
-        write(s, new JSONObject().put("ok", true).put("token", token).put("c", proof)
+        write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof)
                 .put("w", Math.max(width, height)).put("h", Math.min(width, height)).toString());
         String line = readRawLine(s.getInputStream());
         if (line == null) throw new IOException("closed");

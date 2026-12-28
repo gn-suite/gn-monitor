@@ -146,6 +146,7 @@ def connect(dev, code=None, **extra):
                 if answer.get("ok"):
                     taking.discard(dev["id"])
                     dev["ip"], dev["fp"], dev["token"] = ip, fp, answer["token"]
+                    dev["app"] = str(answer.get("ver") or "0")[:20]
                     if model:
                         dev["name"] = model
                     save_config()
