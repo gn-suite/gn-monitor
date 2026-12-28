@@ -214,6 +214,9 @@ def run(ctl, ui_q, user32):
     def healthy(text):
         return "연결됨" in text or "켜짐" in text
 
+    def kind_text(dev):
+        return MODE_NAMES[dev["mode"]] + (f" · {dev['name']}" if dev["alias"] else "")
+
     def paint_rows():
         ids = [d["id"] for d in CFG["devices"]]
         if list(row_parts) != ids:
@@ -237,10 +240,9 @@ def run(ctl, ui_q, user32):
                 row_parts[ident] = (r, mark, name, kind)
         count.configure(text=f"기기 {len(ids)}")
         for dev in CFG["devices"]:
-            r, _, name, kind = row_parts[dev["id"]]
+            r, _, name, _ = row_parts[dev["id"]]
             r.configure(fg_color=CHOSEN if dev["id"] == CFG["selected"] else "transparent")
             name.configure(text=title(dev))
-            kind.configure(text=MODE_NAMES[dev["mode"]] + (f" · {dev['name']}" if dev["alias"] else ""))
         seen.clear()
 
     def select_device(ident):
@@ -736,15 +738,22 @@ def run(ctl, ui_q, user32):
     root.protocol("WM_DELETE_WINDOW", root.iconify)
 
     # ---------------------------------------------------------------- 알림
-    def overlay(text, w, h, x=None, y=None, **kw):
-        """모서리가 둥근 떠 있는 알림. (x, y) 는 가운데, 비우면 오른쪽 위."""
+    def cover(x, y):
+        """태블릿을 쓰는 동안 PC 커서를 숨기는, 눈에 보이지 않는 작은 창. 커서가 이 위에 세워져 있다."""
+        win = tk.Toplevel(root, bg="black", cursor="none")
+        win.overrideredirect(True)
+        win.attributes("-topmost", True, "-alpha", 0.005)       # 완전히 투명하면 마우스가 창을 통과해 커서가 보인다
+        win.geometry(f"32x32+{x - 16}+{y - 16}")
+        return win
+
+    def overlay(text, w, h):
+        """오른쪽 위에 잠깐 뜨는, 모서리가 둥근 알림"""
         win = tk.Toplevel(root, bg="#010203")
         win.overrideredirect(True)
         win.attributes("-topmost", True, "-transparentcolor", "#010203")
         w, h = round(w * scale), round(h * scale)
-        left = x - w // 2 if x is not None else root.winfo_screenwidth() - w - 20
-        win.geometry(f"{w}x{h}+{left}+{y - h // 2 if y is not None else 40}")
-        frame = ctk.CTkFrame(win, corner_radius=16, fg_color=PANEL, border_width=1, border_color=ACCENT, bg_color="#010203", **kw)
+        win.geometry(f"{w}x{h}+{root.winfo_screenwidth() - w - 20}+40")
+        frame = ctk.CTkFrame(win, corner_radius=16, fg_color=PANEL, border_width=1, border_color=ACCENT, bg_color="#010203")
         frame.pack(fill="both", expand=True)
         label(frame, text, font=BOLD, wraplength=340).pack(expand=True, padx=16, pady=8)
         return win
@@ -763,7 +772,8 @@ def run(ctl, ui_q, user32):
             busy = getattr(target, "busy", False)
             if busy and dev["mode"] == "debug":
                 text = target.fx.status
-            now = (dev["name"], text, dev["tablet_size"], dev["off"], busy)
+            using = ctl.remote and ctl.active == dev["id"]      # 마우스가 지금 이 태블릿에 있다
+            now = (dev["name"], text, dev["tablet_size"], dev["off"], busy, using)
             if dev["id"] not in row_parts or seen.get(dev["id"]) == now:
                 continue
             renamed = dev["id"] in seen and seen[dev["id"]][0] != dev["name"]
@@ -772,14 +782,18 @@ def run(ctl, ui_q, user32):
                 return
             seen[dev["id"]] = now
             good = healthy(text)
-            row_parts[dev["id"]][1].configure(text_color=MUTED if dev["off"] else OK if good else WARN)
+            _, mark, _, kind = row_parts[dev["id"]]
+            mark.configure(text_color=MUTED if dev["off"] else ACCENT if using else OK if good else WARN)
+            kind.configure(text="제어 중" if using else kind_text(dev), text_color=ACCENT if using else MUTED)
             if dev["id"] == CFG["selected"]:
                 link.configure(text="연결" if dev["off"] or busy else "연결 끊기")
                 if dev["off"]:
                     pill.configure(text="꺼짐", text_color=MUTED, fg_color=DEEP)
+                elif using:
+                    pill.configure(text="제어 중", text_color="white", fg_color=ACCENT)
                 else:
                     pill.configure(text="연결됨" if good else "대기 중", text_color=OK if good else WARN, fg_color=OK_BG if good else WARN_BG)
-                detail.configure(text=text)
+                detail.configure(text="PC로 돌아오기: 태블릿 끝으로 밀기 또는 Ctrl+Alt+F12" if using else text)
                 if dev["mode"] == "monitor":
                     fill_sizes()
                     if display.installed():
@@ -817,10 +831,9 @@ def run(ctl, ui_q, user32):
                     close("remote")
                     close("toast")
                     if val:
-                        x, y = ctl.park
-                        # 마우스 커서가 이 창 위에 주차돼서 안 보인다
-                        wins["remote"] = overlay(f"{val} 제어 중\nCtrl+Alt+F12 로 돌아오기", 280, 76, x, y, cursor="none")
-                        user32.SetCursorPos(x, y)
+                        wins["remote"] = cover(*ctl.park)
+                        user32.SetCursorPos(*ctl.park)
+                    root.title(f"{val} 제어 중 - GN Monitor" if val else "GN Monitor")     # 작업 표시줄에서도 보인다
                 elif kind == "toast":
                     close("toast")
                     wins["toast"] = overlay(val, 380, 52)
