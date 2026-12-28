@@ -36,6 +36,7 @@ final class Updater {
     private final Activity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean checking, busy, waitingAllow, asked, installing;
+    private final Runnable giveUp = () -> busy = installing = false;
     private String message = "";
 
     private final BroadcastReceiver result = new BroadcastReceiver() {
@@ -48,7 +49,9 @@ final class Updater {
                 if (ask != null) activity.startActivity(ask);
                 return;
             }
-            busy = installing = false;
+            asked = false;          // 취소 결과가 화면 복귀보다 먼저 오기도 한다
+            main.removeCallbacks(giveUp);
+            giveUp.run();
             Log.i("GNMonitor", "update: " + code + " " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
             message = code == PackageInstaller.STATUS_SUCCESS || code == PackageInstaller.STATUS_FAILURE_ABORTED ? "" : "설치하지 못했습니다. 다시 누르세요";
         }
@@ -105,8 +108,9 @@ final class Updater {
     void resume() {
         if (asked) {            // 설치 창이 결과를 알리지 않고 닫히는 기기에서도 다시 누를 수 있게
             asked = false;
-            installing = true;      // 구글의 설치 검사 때문에 30초쯤 걸리기도 한다. 다 되면 안드로이드가 앱을 닫는다
-            main.postDelayed(() -> busy = installing = false, 60000);
+            installing = true;      // 구글의 설치 검사 때문에 1분 넘게 걸리기도 한다. 다 되면 안드로이드가 앱을 닫는다
+            main.removeCallbacks(giveUp);
+            main.postDelayed(giveUp, 180000);
         }
         if (waitingAllow) {
             waitingAllow = false;
