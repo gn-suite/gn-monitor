@@ -68,6 +68,7 @@ class DebugTarget:
         self.back = 0
         self.side = "bottom"
         self.inside = False
+        self.visit = None
         self.keyboard_lock = threading.Lock()
         self.mods = 0
         self.keys = []
@@ -92,9 +93,16 @@ class DebugTarget:
 
     def capture(self):
         def work():
-            shot = subprocess.run([ADB, "-s", self.serial, "exec-out", "screencap", "-p"], capture_output=True, timeout=20,
-                                  creationflags=NO_WINDOW).stdout
+            def screencap(*display):
+                return subprocess.run([ADB, "-s", self.serial, "exec-out", "screencap", "-p", *display], capture_output=True, timeout=20,
+                                      creationflags=NO_WINDOW).stdout
+
             try:
+                shot = screencap()
+                if not shot.startswith(b"\x89PNG"):     # 폴드처럼 화면이 둘이면 지금 쓰는 화면을 짚어 줘야 한다
+                    m = re.search(r"isActive=true, displayId=0, uniqueId='local:(\d+)'", adb("shell", "dumpsys", "display", serial=self.serial))
+                    shot = screencap(*(["-d", m.group(1)] if m else []))
+                    shot = shot[max(0, shot.find(b"\x89PNG")):]
                 share.image_from(self, shot, asked=True)
                 if self.fx:
                     self.fx._send({"t": "flash"})
@@ -220,11 +228,16 @@ class DebugTarget:
         try:
             adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", serial=self.serial)
             self._read_size()
+            mine = self.visit = object()
+            while not self.stopping.wait(2) and self.inside and self.visit is mine:     # 쓰는 동안 돌리거나 접고 펼 수 있다
+                self._read_size()
         except Exception as e:
             log.info("wake failed: %s", e)
 
     def _read_size(self):
-        m = re.search(r"cur=(\d+)x(\d+)", adb("shell", "dumpsys", "window", "displays", serial=self.serial))
+        text = adb("shell", "dumpsys", "window", "displays", serial=self.serial)
+        # 폴드는 화면이 둘이고 순서도 정해져 있지 않다. 지금 쓰는 화면은 늘 0번이다
+        m = re.search(r"Display: mDisplayId=0\b.*?cur=(\d+)x(\d+)", text, re.S)
         if m:
             self.size = (int(m.group(1)), int(m.group(2)))
 

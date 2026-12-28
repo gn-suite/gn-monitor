@@ -180,6 +180,8 @@ class MonitorTarget:
             tablet = max(answer["w"], answer["h"]), min(answer["w"], answer["h"])
             display.ensure_count(sum(d["mode"] == "monitor" and not d["off"] for d in CFG["devices"]))
             full = display.best_size(display.virtual_device(), *tablet) or tablet
+            if abs(full[0] / full[1] - tablet[0] / tablet[1]) > 0.03 and display.ensure_size(*tablet):
+                full = tablet       # 폴드처럼 흔치 않은 비율은 목록에 더해서 꽉 차게 한다
             dev["tablet_size"] = list(full)
             save_config()
             if dev["monitor_size"] == "auto":

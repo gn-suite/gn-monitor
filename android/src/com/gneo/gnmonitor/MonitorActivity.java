@@ -2,10 +2,13 @@ package com.gneo.gnmonitor;
 
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Surface;
@@ -80,6 +83,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
     private FrameLayout root;
     private Surface surface;
     private volatile Stream current;
+    private long shown;         // 이 영상을 받기 시작했을 때의 화면 크기
 
     @Override
     protected void onCreate(Bundle state) {
@@ -147,8 +151,41 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         leaveStream();      // 홈을 누르면 onStop 보다 이것이 먼저 온다
     }
 
+    /** 화면의 긴 쪽 x 짧은 쪽. 돌리면 그대로고, 폴드를 접거나 펴면 바뀐다. */
+    private long screen() {
+        int w, h;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Rect r = getWindowManager().getMaximumWindowMetrics().getBounds();
+            w = r.width();
+            h = r.height();
+        } else {
+            DisplayMetrics m = new DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(m);
+            w = m.widthPixels;
+            h = m.heightPixels;
+        }
+        return Math.max(w, h) * 100000L + Math.min(w, h);
+    }
+
+    /** 접거나 폈으면 영상만 끊는다. PC 가 새 화면 크기로 다시 이어 준다. */
+    private boolean refolded() {
+        if (current == null || screen() == shown) return false;
+        stopStream();
+        root.postDelayed(() -> {
+            if (current == null) finish();
+        }, 20000);
+        return true;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        refolded();
+    }
+
     /** 사용자가 화면을 벗어났다고 PC 에 알려서, 다시 띄우지 않게 한다. */
     private void leaveStream() {
+        if (refolded()) return;
         Stream s = current;
         current = null;
         if (s == null) return;
@@ -175,6 +212,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         if (s == null) return;
         stopStream();
         current = s;
+        shown = screen();
         // PC 가 고른 가로/세로에 맞춰 화면을 돌린다
         setRequestedOrientation(s.width >= s.height
                 ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
