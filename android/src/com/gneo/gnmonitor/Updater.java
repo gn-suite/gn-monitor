@@ -30,7 +30,7 @@ import java.security.MessageDigest;
 /** 앱 업데이트: 공개 저장소의 릴리스에서 새 APK 를 찾아 받고, 안드로이드의 설치 창을 띄운다. */
 final class Updater {
     private static final String REPO = "gn-suite/gn-monitor", ACTION = "com.gneo.gnmonitor.INSTALLED";
-    private static final long EVERY = 60 * 60 * 1000;       // 토큰 없이는 한 인터넷 주소에서 1시간에 60번까지
+    private static final long EVERY = 10 * 60 * 1000;       // 토큰 없이는 한 인터넷 주소에서 1시간에 60번까지
     private static final int LIMIT = 50 << 20;
 
     private final Activity activity;
