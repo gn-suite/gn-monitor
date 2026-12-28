@@ -108,7 +108,7 @@ HOME = {"bottom": "top", "top": "bottom", "left": "right", "right": "left"}     
 def doors(dev, mons):
     """붙여 둔 변(dev["edge"]) 말고도 맞닿은 모니터 변들 [(모니터, 방향, 구간 시작, 끝)]. 모서리에 놓으면 두 모니터에 닿는다."""
     edge, out = dev["edge"], []
-    if dev["mode"] != "access" or not dev["monitor_pos"] or not edge:
+    if dev["mode"] == "debug" or not dev["monitor_pos"] or not edge:        # 무선 디버깅은 붙여 둔 변으로만 드나든다
         return out
     (x, y), (w, h) = dev["monitor_pos"], size_of(dev)
     for m in mons:

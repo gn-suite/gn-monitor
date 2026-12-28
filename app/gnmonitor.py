@@ -184,7 +184,7 @@ class Controller:
 
     def doors(self, dev, rects):
         """dev 가 붙여 둔 변 말고도 PC 와 드나들 수 있는 곳들. 1.1.8 보다 오래된 앱은 한 변으로만 드나든다."""
-        return doors(dev, rects) if version_tuple(dev["app"]) >= (1, 1, 8) else []
+        return doors(dev, rects) if dev["mode"] == "access" and version_tuple(dev["app"]) >= (1, 1, 8) else []
 
     def _enter_target(self, dev, fraction, at=None):
         if isinstance(self.target, AccessTarget):
