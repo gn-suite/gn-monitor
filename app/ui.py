@@ -13,8 +13,8 @@ from PIL import Image, ImageDraw, ImageTk
 
 import display
 import updater
-from common import APK, APP_DIR, CFG, FROZEN, PACKAGE, ROOT, VERSION, adb, devices, log, new_device, save_config, title
-from layout import Layout, SIDE_NAMES
+from common import APK, APP_DIR, CFG, DEVICE, FROZEN, PACKAGE, ROOT, VERSION, adb, devices, log, new_device, save_config, title
+from layout import Layout, SIDE_NAMES, size_of
 
 # 바탕 / 패널 / 패널 안의 칸 / 입력칸 / 선 / 고른 항목
 BG, PANEL, FIELD, DEEP, LINE, CHOSEN = "#1e1f22", "#2b2d31", "#383a40", "#1e1f22", "#3a3c42", "#263146"
@@ -399,15 +399,19 @@ def run(ctl, ui_q):
     pair_hint = label(line, "", MUTED, SMALL)
     pair_hint.pack(side="left")
 
-    # ---- 보조 모니터
-    monitor_box = box(extra)
-    line = field(monitor_box, "해상도")
+    # ---- 해상도 (모든 방식)와 보조 모니터
+    size_box = box(extra)
+    line = field(size_box, "해상도")
 
     def size_text(value):
+        if value in CFG["custom_sizes"]:
+            return f"사용자 지정 해상도 {value}"
         if value not in display.AUTO:
             return value
-        text, size = f"자동 해상도 {display.AUTO[value]}배", selected()["tablet_size"]
-        return text + (" ({}x{})".format(*display.scaled(size, value)) if size else "")
+        dev = selected()
+        size = dev["tablet_size"] if dev["mode"] == "monitor" and dev["tablet_size"] else sorted(dev["screen"] or (), reverse=True)
+        text = f"자동 {display.AUTO[value]}" + (" ({}x{})".format(*display.scaled(size, value)) if size else "")
+        return text + (" 기본값" if value == DEVICE["monitor_size"] else "")
 
     def restart_monitor(**values):
         """보조 모니터 설정을 바꾸고 기기 배치의 자리에 다시 켠다."""
@@ -420,16 +424,88 @@ def run(ctl, ui_q):
         save_config()
         ctl.start(dev["id"])
 
+    def set_size(size):
+        if selected()["mode"] == "monitor":
+            restart_monitor(monitor_size=size)
+        else:                       # 마우스만 넘기는 기기는 배치와 넘어가는 자리만 바뀐다
+            ctl.leave()
+            selected()["monitor_size"] = size
+            layout.sync()
+            save_config()
+            describe()
+
+    OWN = "사용자 지정 만들기"
+    own_for = [None]            # 직접 입력 칸을 열어 둔 기기
+
     def apply_size(text):
-        restart_monitor(monitor_size=next((v for v in display.AUTO if size_text(v) == text), text))
+        if text == OWN:
+            own_for[0] = CFG["selected"]
+            for each, value in zip((wide, high), size_of(selected())):
+                fill_entry(each, str(value))
+            fill_sizes()
+            wide.focus_set()
+            return
+        own_for[0] = None
+        set_size(next((v for v in [*display.AUTO, *CFG["custom_sizes"]] if size_text(v) == text), text))
+        fill_sizes()
+
+    def apply_own(_event=None):
+        try:
+            size = display.custom(wide.get(), high.get())
+        except ValueError as e:
+            return ui_q.put(("toast", str(e)))
+        own_for[0] = None
+        root.focus_set()
+        CFG["custom_sizes"] = [size, *(s for s in CFG["custom_sizes"] if s != size)][:5]        # 목록에 남겨 다른 기기에서도 고른다
+        set_size(size)
+        fill_sizes()
 
     sizes = picker(line, 230, apply_size)
     sizes.pack(side="left")
 
-    def fill_sizes():
-        sizes.configure(values=[size_text(v) for v in display.AUTO] + [f"{w}x{h}" for w, h in display.sizes()])
-        sizes.set(size_text(selected()["monitor_size"]))
+    def remove_size():
+        """고른 사용자 지정 해상도를 지운다. 쓰던 기기는 모두 기본값으로 돌아간다."""
+        size = selected()["monitor_size"]
+        CFG["custom_sizes"] = [s for s in CFG["custom_sizes"] if s != size]
+        used = [d for d in CFG["devices"] if d["monitor_size"] == size]
+        ctl.leave()
+        for dev in used:
+            dev["monitor_size"] = DEVICE["monitor_size"]
+            if dev["mode"] == "monitor" and ctl.targets.get(dev["id"]):
+                ctl.targets[dev["id"]].placed = None
+        layout.sync()
+        save_config()
+        for dev in used:
+            if dev["mode"] == "monitor":
+                ctl.start(dev["id"])
+        describe()
+        fill_sizes()
 
+    size_bin = icon_button(line, "delete", "삭제", remove_size, text_color=MUTED)
+    own_line = field(size_box, "")
+    wide, high = entry(own_line, 80, "가로"), entry(own_line, 80, "세로")
+    wide.pack(side="left")
+    label(own_line, "x", SOFT, SMALL).pack(side="left", padx=6)
+    high.pack(side="left")
+    for each in (wide, high):
+        each.bind("<Return>", apply_own)
+    button(own_line, "적용", apply_own, primary=True).pack(side="left", padx=8)
+
+    def fill_sizes():
+        opened = own_for[0] == CFG["selected"]
+        sizes.configure(values=[size_text(v) for v in [*display.AUTO, *CFG["custom_sizes"]]] + [OWN]
+                        + [s for s in (f"{w}x{h}" for w, h in display.sizes()) if s not in CFG["custom_sizes"]])
+        sizes.set(OWN if opened else size_text(selected()["monitor_size"]))
+        if not opened and selected()["monitor_size"] in CFG["custom_sizes"]:
+            size_bin.pack(side="left", padx=4)
+        else:
+            size_bin.pack_forget()
+        if opened:
+            own_line.pack(fill="x", pady=5)
+        else:
+            own_line.pack_forget()
+
+    monitor_box = box(extra)
     turns = {"auto": "자동", "portrait": "세로", "landscape": "가로"}
 
     def apply_turn(text):
@@ -567,11 +643,13 @@ def run(ctl, ui_q):
         modes.set(MODE_NAMES[kind])
         about.configure(text=next(text for key, _, text in MODES if key == kind))
         pair_hint.configure(text="바꿀 때만 입력" if dev["token"] else "태블릿 앱에 표시됨")
-        for w in (speed_box, monitor_box, pair_box, driver_box, debug_box, cursor_box):
+        for w in (speed_box, size_box, monitor_box, pair_box, driver_box, debug_box, cursor_box):
             w.pack_forget()
         if kind != "monitor":
             show_speed(dev["speed"])
             speed_box.pack(fill="x")
+            fill_sizes()
+            size_box.pack(fill="x")
         if kind == "debug":
             chosen.set(f"{dev['name']} ({dev['serial']})" if dev["serial"] else AUTO)
             debug_box.pack(fill="x")
@@ -582,6 +660,7 @@ def run(ctl, ui_q):
             cursor_box.pack(fill="x")
         if kind == "monitor":
             fill_sizes()
+            size_box.pack(fill="x")
             turn.set(turns[dev["turn"]])
             monitor_box.pack(fill="x")
             if not display.installed():
@@ -853,6 +932,7 @@ def run(ctl, ui_q):
         if ticks[0] % 25 == 0 and layout.sync():
             save_config()
             describe()
+            fill_sizes()            # 접고 펴면 괄호 안의 크기도 바뀐다
 
     for dev in list(CFG["devices"]):
         ctl.start(dev["id"])

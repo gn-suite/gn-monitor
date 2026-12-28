@@ -30,19 +30,25 @@ def named_monitors():
 
 
 def size_of(dev):
-    """보조 모니터로 켰을 때의 크기. 그림도 이 크기로 그려야 윈도우 설정과 똑같이 맞는다.
-
-    마우스만 넘기는 기기는 지금 화면(돌림, 접힘)의 절반으로 그린다. 태블릿은 화소가 촘촘해서 그대로 그리면 모니터보다 커 보인다."""
+    """고른 해상도로 본 태블릿의 크기. 보조 모니터는 윈도우 설정과 똑같이 맞고, 마우스만 넘기는 기기는 지금 화면(돌림, 접힘)을 따른다."""
+    size, tablet, upright = dev["monitor_size"], dev["tablet_size"], dev["portrait"]
     if dev["mode"] != "monitor" and dev["screen"]:
-        return dev["screen"][0] // 2, dev["screen"][1] // 2
-    size, tablet = dev["monitor_size"], dev["tablet_size"]
+        w, h = dev["screen"]
+        tablet, upright = (max(w, h), min(w, h)), h > w
     if size not in display.AUTO:
         w, h = map(int, size.split("x"))
     elif tablet:
         w, h = display.scaled(tablet, size)
     else:
         w, h = TABLET_W, TABLET_H
-    return (h, w) if dev["portrait"] else (w, h)
+    return (h, w) if upright else (w, h)
+
+
+def pace(dev):
+    """PC 에서 마우스 1칸이 태블릿 화면 몇 화소인지. 고른 해상도의 모니터처럼 움직이고, 거기에 마우스 속도를 곱한다."""
+    if dev["mode"] == "monitor" or not dev["screen"]:
+        return dev["speed"] / 100
+    return dev["speed"] / 100 * max(dev["screen"]) / max(size_of(dev))
 
 
 def inside(mons, x, y):
@@ -132,11 +138,9 @@ def across(dev, edge, fraction, neighbors):
 
 
 def resized_spot(dev, old):
-    """크기가 old 에서 바뀌었을 때의 자리. 전에 이 크기로 있던 자리, 없으면 붙어 있던 변에 그대로 붙은 자리."""
+    """크기가 old 에서 바뀌었을 때, 붙어 있던 변에 그대로 붙은 자리"""
     (x, y), (w, h) = dev["monitor_pos"], size_of(dev)
-    dev["spots"]["%dx%d" % tuple(old)] = [x, y]
-    return tuple(dev["spots"].get(f"{w}x{h}") or
-                 (x + (old[0] - w if dev["side"] == "left" else 0), y + (old[1] - h if dev["side"] == "top" else 0)))
+    return x + (old[0] - w if dev["side"] == "left" else 0), y + (old[1] - h if dev["side"] == "top" else 0)
 
 
 class Layout(tk.Canvas):
@@ -196,7 +200,7 @@ class Layout(tk.Canvas):
             self.reload()
             return True
         self.pending = None
-        changed = False
+        changed = self.recall()
         for dev in CFG["devices"]:
             state = self.state(dev)
             if not self.mons or not state[0] or self.known.get(dev["id"]) == state:
@@ -212,6 +216,30 @@ class Layout(tk.Canvas):
             self.fit()
             self.paint()
         return changed
+
+    def recall(self):
+        """크기만 바뀌었을 때, 전에 모두가 이 크기였던 때의 배치가 있으면 그대로 되돌린다. 되돌렸으면 True"""
+        devices = [d for d in CFG["devices"] if d["monitor_pos"] and d["id"] in self.known]
+        if not self.mons or not any(self.known[d["id"]][1] != size_of(d) for d in devices):
+            return False
+        if any(self.known[d["id"]][0] != tuple(d["monitor_pos"]) for d in devices):
+            return False            # 윈도우에서 옮기기도 했다
+
+        def key(size):
+            return " ".join(sorted("%s:%dx%d" % (d["id"], *size(d)) for d in devices))
+        before, now = key(lambda d: self.known[d["id"]][1]), key(size_of)
+        for d in devices:
+            d["spots"].pop(before, None)
+            d["spots"][before] = list(d["monitor_pos"])
+            for old in list(d["spots"])[:-30]:
+                del d["spots"][old]
+        if any(d["mode"] == "monitor" or now not in d["spots"] for d in devices):
+            return False
+        for d in devices:
+            d["monitor_pos"] = list(d["spots"][now])
+            self.adopt(d)
+            self.known[d["id"]] = self.state(d)
+        return True
 
     def adopt(self, dev):
         """윈도우에서 옮긴 자리를 그대로 받아들인다."""

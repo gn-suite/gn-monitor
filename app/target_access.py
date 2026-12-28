@@ -12,6 +12,7 @@ import share
 from pairing import Pairing
 from common import CFG, log, save_config, set_screen
 from hangul import Composer, jamo_of
+from layout import pace
 from keymap import ANDROID, CHARS, META, MODS, NUMPAD, VK_CAPITAL, VK_HANGUL
 
 PORT, DISCOVERY_PORT = 47800, 47801
@@ -210,7 +211,7 @@ class AccessTarget:
         """at 은 들어갈 변(없으면 PC 쪽), exits 는 다른 태블릿으로 넘어갈 수 있는 변들"""
         self.mods = 0
         self.composer.flush()
-        msg = {"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"] * self.dev["speed"] / 100}
+        msg = {"t": "enter", "side": side, "f": fraction, "push": CFG["push_out"] * pace(self.dev)}
         if at:
             msg["at"] = at
         if exits:

@@ -137,6 +137,17 @@ def scaled(size, choice):
     return tuple(int(v * factor) // 2 * 2 for v in size)
 
 
+def custom(width, height):
+    """직접 입력한 해상도 -> "가로x세로" (긴 쪽이 앞). 쓸 수 없는 값이면 ValueError."""
+    try:
+        long, short = sorted((int(width), int(height)), reverse=True)
+    except ValueError:
+        raise ValueError("가로와 세로를 숫자로 입력해 주세요") from None
+    if short < 300 or long > 4096:
+        raise ValueError("300 ~ 4096 사이로 입력해 주세요")
+    return f"{long // 2 * 2}x{short // 2 * 2}"          # 화면 압축은 짝수만 받는다
+
+
 def _edit_settings(change, done):
     """드라이버 설정 파일을 고치고 다시 읽게 한다 (관리자 권한 불필요). done() 이 참이 될 때까지 기다린다."""
     if not installed():

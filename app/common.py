@@ -31,6 +31,7 @@ DEFAULTS = {
     "devices": [],                    # 연결할 태블릿들 (DEVICE 참고)
     "selected": "",                   # 설정 창에서 고른 태블릿의 id
     "push_in": 60,                    # 가장자리를 이만큼 밀면 태블릿으로 넘어감
+    "custom_sizes": [],               # 사용자 지정 해상도 ("1280x800"), 최근 것부터 5개
     "push_out": 50,                   # 태블릿에서 PC 로 돌아올 때
     "cursor_shape": "arrow",          # 접근성 방식 커서: arrow / dot / ring / cross
     "cursor_color": "#000000",
@@ -52,9 +53,9 @@ DEVICE = {
     "speed": 100,                     # 이 태블릿에서 마우스가 움직이는 속도 % (보조 모니터는 윈도우 속도를 따른다)
     "side": "bottom",                 # 태블릿이 PC 화면의 어느 쪽에 있는지: bottom / top / left / right
     "edge": None,                     # 기기 배치: {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]}
-    "monitor_size": "auto",           # 보조 모니터 해상도. auto = 태블릿 화면, auto_half / auto_3 / auto_4 = 글자가 2~4배, 또는 "1920x1080"
+    "monitor_size": "auto_half",      # 해상도 (배치와 보조 모니터에 함께 쓴다). auto = 태블릿 화면, auto_half / auto_3 / auto_4 = 글자가 2~4배, 또는 "1920x1080"
     "screen": None,                   # 태블릿의 지금 화면 [w, h]. 돌리거나 접고 펴면 바뀐다 (배치 그림용)
-    "spots": {},                      # 화면 크기 "WxH" 마다 그림에서 있던 자리. 접었다 펴면 제자리로 돌아온다
+    "spots": {},                      # 모든 태블릿의 크기 조합마다 있던 자리. 접었다 펴거나 해상도를 되돌리면 제자리로 온다
     "tablet_size": None,              # 태블릿에 맞는 해상도 [w, h] (메뉴 표시용)
     "turn": "auto",                   # 보조 모니터 방향: auto(태블릿을 돌리는 대로) / portrait / landscape
     "portrait": False,                # 보조 모니터가 지금 세로인지 (auto 면 태블릿이 정한다)
@@ -96,6 +97,9 @@ def migrate(cfg):
         cfg["devices"] = [new_device(**{"mode": "debug", **{k: cfg[old] for k, old in LEGACY.items() if old in cfg}})]
     for old in (*LEGACY.values(), "enter_push", "leave_push", "monitor_scale", "mouse_speed"):
         cfg.pop(old, None)
+    for d in cfg["devices"]:            # 1.1.7 까지 해상도는 보조 모니터에만 쓰였다. 마우스만 넘기던 기기가 갑자기 커지지 않게
+        if "screen" not in d and d.get("mode") != "monitor" and d.get("monitor_size") == "auto":
+            d["monitor_size"] = "auto_half"
     # 방향이 가로/세로뿐이던 때에 세로를 골라 둔 것은 그대로 둔다
     cfg["devices"] = [{**DEVICE, "spots": {}, "turn": "portrait" if d.get("portrait") else "auto", **d} for d in cfg["devices"]]
     if cfg.get("selected") not in [d["id"] for d in cfg["devices"]]:

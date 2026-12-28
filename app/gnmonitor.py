@@ -17,7 +17,7 @@ import share
 import ui
 from common import CFG, VERSION, log, title
 from keymap import VK_END, VK_F12
-from layout import across, beside
+from layout import across, beside, pace
 from target_access import AccessTarget, taking
 from target_debug import DebugTarget
 from target_monitor import MonitorTarget
@@ -338,7 +338,7 @@ class Controller:
 
     def move(self, dx, dy):
         dev = self.device(self.active)
-        sp = dev["speed"] / 100 if dev else 1
+        sp = pace(dev) if dev else 1
         fx, fy = dx * sp + self.residual[0], dy * sp + self.residual[1]
         ix, iy = int(fx), int(fy)
         self.residual = [fx - ix, fy - iy]
