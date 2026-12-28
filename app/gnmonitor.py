@@ -323,13 +323,16 @@ class Controller:
         return max(0, over), inward, (along - first) / max(1, length - 1)
 
     def push_edge(self, x, y, now):
-        """PC 에서의 이동. 태블릿으로 넘어갔으면 True"""
+        """PC 에서의 이동 (x, y 는 화면 밖일 수 있다). 윈도우에 넘기지 말아야 하면 True"""
         # 배치에서 자리를 정해 준 태블릿을 먼저 본다
         ready = sorted((d for d in list(CFG["devices"]) if self.ready(d["id"])), key=lambda d: not d["edge"])
         hit = None
         if ready:
             mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
-            user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(x, y), 2), ctypes.byref(mi))
+            at = wintypes.POINT(x, y)
+            if not user32.MonitorFromPoint(at, 0):      # 화면 밖으로 밀었다. 가까운 모니터가 아니라 지금 커서가 있는 모니터에서 민 것이다
+                user32.GetCursorPos(ctypes.byref(at))
+            user32.GetMonitorInfoW(user32.MonitorFromPoint(at, 2), ctypes.byref(mi))
             r = mi.rcMonitor
             for dev in ready:
                 hit = self.edge_at(dev, x, y, (r.left, r.top, r.right, r.bottom))
@@ -347,7 +350,10 @@ class Controller:
             self.push += min(over, 20)
             self.push_time = now
         if self.push < CFG["push_in"]:
-            return False
+            if over:
+                # 아래가 빈 자리면 윈도우가 커서를 옆 모니터로 옮겨 버리므로, 넘기지 않고 가장자리에 직접 세운다
+                user32.SetCursorPos(max(r.left, min(r.right - 1, x)), max(r.top, min(r.bottom - 1, y)))
+            return over > 0
         self.push = 0
         self.enter(dev["id"], inward, fraction, into)
         return self.remote
