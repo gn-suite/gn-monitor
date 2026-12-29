@@ -58,6 +58,7 @@ DEVICE = {
     "monitor_size": "auto_half",      # 해상도 (배치와 보조 모니터에 함께 쓴다). auto = 태블릿 화면, auto_half / auto_3 / auto_4 = 글자가 2~4배, 또는 "1920x1080"
     "screen": None,                   # 태블릿의 지금 화면 [w, h]. 돌리거나 접고 펴면 바뀐다 (배치 그림용)
     "spots": {},                      # 모든 태블릿의 크기 조합마다 있던 자리. 접었다 펴거나 해상도를 되돌리면 제자리로 온다
+    "shrunk": None,                   # 태블릿이 고른 해상도를 재생하지 못해 줄였을 때 [고른 w, h, 줄인 w, h]
     "tablet_size": None,              # 태블릿에 맞는 해상도 [w, h] (메뉴 표시용)
     "turn": "auto",                   # 보조 모니터 방향: auto(태블릿을 돌리는 대로) / portrait / landscape
     "portrait": False,                # 보조 모니터가 지금 세로인지 (auto 면 태블릿이 정한다)

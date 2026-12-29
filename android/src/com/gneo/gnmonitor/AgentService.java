@@ -310,10 +310,17 @@ public class AgentService extends AccessibilityService {
         s.setSoTimeout(30000);
         measure();
         write(s, new JSONObject().put("ok", true).put("ver", Updater.installed(this)).put("token", token).put("c", proof)
-                .put("w", Math.max(width, height)).put("h", Math.min(width, height)).put("sw", width).put("sh", height).toString());
-        String line = readRawLine(s.getInputStream());
-        if (line == null) throw new IOException("closed");
-        JSONObject size = new JSONObject(line);
+                .put("w", Math.max(width, height)).put("h", Math.min(width, height)).put("sw", width).put("sh", height).put("fit", true).toString());
+        JSONObject size;
+        while (true) {
+            String line = readRawLine(s.getInputStream());
+            if (line == null) throw new IOException("closed");
+            size = new JSONObject(line);
+            if (!size.has("fit")) break;
+            // PC 가 모니터를 켜기 전에 이 크기를 재생할 수 있는지 물어본다
+            int[] can = MonitorActivity.playable(size.getJSONArray("fit").getInt(0), size.getJSONArray("fit").getInt(1));
+            write(s, new JSONObject().put("w", can[0]).put("h", can[1]).toString());
+        }
         int w = size.getInt("w"), h = size.getInt("h");
         if (w < 64 || h < 64 || w > 7680 || h > 4320) throw new IOException("bad size");
         s.setSoTimeout(10000);

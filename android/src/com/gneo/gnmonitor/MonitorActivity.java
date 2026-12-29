@@ -5,9 +5,11 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -274,8 +276,32 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         root.post(() -> view.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER)));
     }
 
+    /** 이 기기의 디코더가 재생할 수 있는, 비율이 같은 가장 큰 크기 {가로, 세로}. 알 수 없으면 그대로 돌려준다. */
+    static int[] playable(int w, int h) {
+        MediaCodec codec = null;
+        try {
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            MediaCodecInfo.VideoCapabilities can = codec.getCodecInfo()
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getVideoCapabilities();
+            if (can.isSizeSupported(w, h)) return new int[]{w, h};
+            float ratio = Math.max(w, h) / (float) Math.min(w, h);
+            for (int small = (Math.min(w, h) - 1) / 8 * 8; small >= 240; small -= 8) {
+                int big = Math.round(small * ratio / 8) * 8;
+                if (w >= h ? can.isSizeSupported(big, small) : can.isSizeSupported(small, big)) {
+                    return w >= h ? new int[]{big, small} : new int[]{small, big};
+                }
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "decoder: " + e);
+        } finally {
+            if (codec != null) codec.release();
+        }
+        return new int[]{w, h};
+    }
+
     private void decode(Stream s, Surface target) {
         MediaCodec codec = null;
+        boolean played = false;
         try {
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, s.width, s.height);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 << 20);
@@ -288,7 +314,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
             DataInputStream in = new DataInputStream(s.in);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             byte[] frame = new byte[1 << 20];
-            long pts = 0;
+            long pts = 0, begun = 0;
             while (current == s) {
                 int length = in.readInt();
                 if (length <= 0 || length > (4 << 20)) throw new IOException("bad frame " + length);
@@ -297,16 +323,23 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
                 int index;
                 while ((index = codec.dequeueInputBuffer(10000)) < 0) {
                     if (current != s) return;
-                    drain(codec, info);
+                    played |= drain(codec, info);
+                    if (!played) stalled(begun);
                 }
                 ByteBuffer buffer = codec.getInputBuffer(index);
                 buffer.clear();
                 buffer.put(frame, 0, length);
                 codec.queueInputBuffer(index, 0, length, pts += 16666, 0);
-                drain(codec, info);
+                played |= drain(codec, info);
+                if (begun == 0) begun = SystemClock.elapsedRealtime();
+                if (!played) stalled(begun);
             }
         } catch (Exception e) {
             Log.i(TAG, "video: " + e);
+            if (!played && !(e instanceof IOException) && current == s) {
+                end('X');       // 한 장면도 못 보여 줬다. PC 가 같은 크기로 계속 다시 잇지 않게 알린다
+                runOnUiThread(this::closeIfIdle);
+            }
         } finally {
             if (codec != null) codec.release();
             if (!s.leaving) close(s);
@@ -320,8 +353,19 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         }
     }
 
-    private static void drain(MediaCodec codec, MediaCodec.BufferInfo info) {
+    /** 오류도 없이 아무것도 내보내지 않는 디코더가 있다. */
+    private static void stalled(long begun) {
+        if (begun != 0 && SystemClock.elapsedRealtime() - begun > 8000) throw new IllegalStateException("no picture");
+    }
+
+    /** 보여 준 장면이 있으면 true */
+    private static boolean drain(MediaCodec codec, MediaCodec.BufferInfo info) {
+        boolean any = false;
         int out;
-        while ((out = codec.dequeueOutputBuffer(info, 0)) >= 0) codec.releaseOutputBuffer(out, true);
+        while ((out = codec.dequeueOutputBuffer(info, 0)) >= 0) {
+            codec.releaseOutputBuffer(out, true);
+            any = true;
+        }
+        return any;
     }
 }

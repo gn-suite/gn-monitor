@@ -11,7 +11,7 @@ import time
 import display
 from common import CFG, NO_WINDOW, ROOT, log, save_config, set_screen
 from layout import resized_spot, size_of
-from target_access import CLOSED_TEXT, AccessTarget, Busy, Closed, Refused, busy_text, connect
+from target_access import CLOSED_TEXT, AccessTarget, Busy, Closed, Refused, _hello, busy_text, connect
 
 FFMPEG = os.path.join(ROOT, "bin", "ffmpeg.exe")
 AUD = b"\x00\x00\x00\x01\x09"
@@ -91,6 +91,7 @@ class MonitorTarget:
         self.name = None            # 이 태블릿이 쓰는 가상 모니터
         self.placed = None          # 마지막으로 확인한 위치
         self.around = None          # 그때 켜져 있던 모니터들
+        self.failed = []            # 태블릿이 영상을 재생하지 못했다고 알린 때
         self.side_link = None       # 글자·캡처를 나누는 연결 (화면 연결과 따로)
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -118,6 +119,16 @@ class MonitorTarget:
                     if ended == "turned":       # 돌리거나 접고 폈다. 새 화면에 맞춰 바로 다시 켠다
                         self._remember()
                         continue
+                    if ended == "unplayable":
+                        now = time.monotonic()
+                        self.failed = [t for t in self.failed if now - t < 60] + [now]
+                        size = "{}x{}".format(*size_of(self.dev))
+                        if len(self.failed) >= 3:       # 계속 다시 이으면 화면만 깜빡인다
+                            log.info("태블릿이 %s 를 재생하지 못해 멈춤", size)
+                            self._detach()
+                            self.status = f"이 태블릿에서 재생할 수 없는 해상도입니다 ({size}). 더 작은 해상도를 고르세요"
+                            return
+                        self.status = "태블릿이 영상을 재생하지 못함, 다시 시도 중"
                     if ended == "closed":
                         self._detach()
                         self.status = "태블릿에서 화면을 닫았습니다"
@@ -157,6 +168,18 @@ class MonitorTarget:
             self.dev["monitor_pos"] = list(self.placed)
             save_config()
         self.around = attached
+
+    def _playable(self, sock, answer, width, height):
+        """고른 해상도가 태블릿 디코더의 한도를 넘으면 태블릿이 알려 준 크기로 줄인다."""
+        if not answer.get("fit"):       # 1.1.12 이하 앱은 묻지 못한다
+            return width, height
+        upright = self.dev["portrait"]
+        reply = _hello(sock, {"fit": [height, width] if upright else [width, height]})
+        w, h = (int(reply["h"]), int(reply["w"])) if upright else (int(reply["w"]), int(reply["h"]))
+        if (w, h) == (width, height) or not (64 <= w <= width and 64 <= h <= height):
+            return width, height
+        log.info("태블릿이 %sx%s 를 재생하지 못해 %sx%s 로 줄임", width, height, w, h)
+        return w, h
 
     def _session(self):
         if not display.installed():
@@ -203,16 +226,16 @@ class MonitorTarget:
                 set_screen(dev, int(answer["sw"]), int(answer["sh"]))
                 if dev["turn"] == "auto":
                     dev["portrait"] = answer["sw"] < answer["sh"]
+            want_w, want_h = (display.scaled(full, dev["monitor_size"]) if dev["monitor_size"] in display.AUTO
+                              else map(int, dev["monitor_size"].split("x")))
+            can = self._playable(sock, answer, want_w, want_h)
+            dev["shrunk"] = [want_w, want_h, *can] if can != (want_w, want_h) else None
+            want_w, want_h = can
             if dev["monitor_pos"] and size_of(dev) != before:
                 dev["monitor_pos"] = list(resized_spot(dev, before))
             save_config()
-            if dev["monitor_size"] == "auto":
-                want_w, want_h = full
-            else:
-                want_w, want_h = (display.scaled(full, dev["monitor_size"]) if dev["monitor_size"] in display.AUTO
-                                  else map(int, dev["monitor_size"].split("x")))
-                if not display.ensure_size(want_w, want_h):
-                    log.info("해상도 %sx%s 를 드라이버에 추가하지 못해 가장 가까운 것으로 켭니다", want_w, want_h)
+            if (dev["monitor_size"] != "auto" or dev["shrunk"]) and not display.ensure_size(want_w, want_h):
+                log.info("해상도 %sx%s 를 드라이버에 추가하지 못해 가장 가까운 것으로 켭니다", want_w, want_h)
             with display.LOCK:
                 self._check()
                 self.name = display.claim(self.owner)
@@ -254,6 +277,8 @@ class MonitorTarget:
                         return "closed"
                     if b"R" in reply:
                         return "turned"
+                    if b"X" in reply:
+                        return "unplayable"
                     if not reply:
                         raise ConnectionError("태블릿이 연결을 닫음")
                 while True:

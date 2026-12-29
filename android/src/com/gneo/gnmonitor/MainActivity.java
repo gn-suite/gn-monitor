@@ -24,6 +24,10 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
 import java.util.List;
 
 public class MainActivity extends Activity {
@@ -32,7 +36,7 @@ public class MainActivity extends Activity {
             MUTED = Color.rgb(138, 143, 152), ACCENT = Color.rgb(79, 140, 255), OK = Color.rgb(76, 194, 107),
             WARN = Color.rgb(240, 178, 50);
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView dot, status, code, hint;
+    private TextView dot, status, code, hint, address;
     private Button open, update;
     private Updater updater;
     private LinearLayout pcs, pcCard, options;
@@ -197,6 +201,8 @@ public class MainActivity extends Activity {
         card.addView(code, spaced(-2, 8));
         hint = text(14, MUTED, false);
         card.addView(hint, spaced(-2, 4));
+        address = text(14, MUTED, false);
+        card.addView(address, spaced(-2, 4));
         int wide = Math.min(dp(440), getResources().getDisplayMetrics().widthPixels - dp(48));
         pcCard = card(18);
         TextView pcTitle = text(16, TEXT, true);
@@ -231,6 +237,26 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
+    /** PC 프로그램의 "주소" 칸에 적을 이 기기의 주소. VPN 이 켜져 있으면 함께 보여 준다. */
+    private static String addresses() {
+        String near = "", vpn = "";
+        try {
+            for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                String name = n.getName();
+                boolean tunnel = name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("wg") || name.startsWith("tailscale");
+                if (!tunnel && !name.startsWith("wlan") && !name.startsWith("eth")) continue;       // 통신사 주소로는 연결할 수 없다
+                if (!n.isUp()) continue;
+                for (InetAddress a : Collections.list(n.getInetAddresses())) {
+                    if (!(a instanceof Inet4Address)) continue;
+                    if (tunnel) vpn = a.getHostAddress();
+                    else if (near.isEmpty()) near = a.getHostAddress();
+                }
+            }
+        } catch (Exception ignored) { }
+        return near.isEmpty() && vpn.isEmpty() ? "" : near.isEmpty() ? "VPN 주소 " + vpn
+                : "주소 " + near + (vpn.isEmpty() ? "" : "  ·  VPN " + vpn);
+    }
+
     private void showUpdate() {
         String now = updater.label();
         if (now.contentEquals(update.getText())) return;
@@ -248,6 +274,9 @@ public class MainActivity extends Activity {
             code.setVisibility(on ? View.VISIBLE : View.GONE);
             code.setText(p.getString("code", "------"));
             hint.setText(on ? "새 PC는 이 화면을 열어 둔 채로 이 코드를 넣으세요" : "접근성 > 설치된 앱 > GN Monitor 를 켜 주세요");
+            String where = on ? addresses() : "";
+            address.setVisibility(where.isEmpty() ? View.GONE : View.VISIBLE);
+            address.setText(where);
             open.setVisibility(on ? View.GONE : View.VISIBLE);
             options.setVisibility(on ? View.VISIBLE : View.GONE);
             showPcs();

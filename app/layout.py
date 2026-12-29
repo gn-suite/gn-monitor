@@ -41,6 +41,8 @@ def size_of(dev):
         w, h = display.scaled(tablet, size)
     else:
         w, h = TABLET_W, TABLET_H
+    if dev["mode"] == "monitor" and dev["shrunk"] and list(dev["shrunk"][:2]) == [w, h]:
+        w, h = dev["shrunk"][2:]
     return (h, w) if upright else (w, h)
 
 
