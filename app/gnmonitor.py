@@ -18,7 +18,7 @@ import share
 import ui
 from common import CFG, VERSION, log, title
 from keymap import VK_END, VK_F12
-from layout import HOME, across, beside, doors, pace, place_on, size_of
+from layout import HOME, across, beside, doors, host_of, pace, place_on, size_of
 from target_access import AccessTarget, taking
 from target_debug import DebugTarget
 from target_monitor import MonitorTarget
@@ -107,7 +107,7 @@ class Controller:
             return bool(mine) and self.targets.get(ident) is mine[0]
 
         target = cls(dev, lambda ok: current() and self.on_state(ident, ok),
-                     lambda fraction: current() and self.leave(ident, fraction), code)
+                     lambda fraction: current() and self.back(ident, fraction), code)
         if cls is AccessTarget:
             target.on_hop = lambda edge, fraction: current() and self.hop(ident, edge, fraction)
         mine.append(target)
@@ -194,6 +194,16 @@ class Controller:
         else:
             self.target.enter(dev["side"], fraction)
 
+    def back(self, ident, fraction):
+        """태블릿에서 들어온 쪽 변을 밀었다. 다른 태블릿 옆에 붙어 있으면 그 태블릿으로, 아니면 PC 로 돌아온다."""
+        with self.lock:
+            dev = self.device(ident)
+            if not host_of(dev):
+                return self.leave(ident, fraction)
+            if not self.buttons:
+                self.hop(ident, HOME[dev["side"]], fraction)
+                self.leave(ident)       # 그 태블릿의 연결이 끊겨 못 넘어갔으면 PC 로. 넘어갔으면 아무 일도 없다
+
     def hop(self, ident, edge, fraction):
         """태블릿에서 PC 쪽이 아닌 변을 밀었다. 거기 맞닿은 옆 태블릿이나 모니터로 넘어간다."""
         with self.lock:
@@ -238,6 +248,8 @@ class Controller:
 
     def exit_point(self, dev, fraction):
         """태블릿 가장자리의 fraction(0~1) 자리로 나왔을 때 PC 커서가 나타날 자리. 들어갈 때의 반대 계산이다."""
+        if host_of(dev):            # PC 와 맞닿은 곳이 없다. 거쳐 온 태블릿의 자리를 그대로 쓴다
+            return self.ret
         side, edge = dev["side"], dev["edge"]
         rects = monitor_rects()
         gates = [g for g in self.twins(dev, rects) if g[0] in rects]
@@ -326,7 +338,7 @@ class Controller:
     def push_edge(self, x, y, now):
         """PC 에서의 이동 (x, y 는 화면 밖일 수 있다). 윈도우에 넘기지 말아야 하면 True"""
         # 배치에서 자리를 정해 준 태블릿을 먼저 본다
-        ready = sorted((d for d in list(CFG["devices"]) if self.ready(d["id"])), key=lambda d: not d["edge"])
+        ready = sorted((d for d in list(CFG["devices"]) if self.ready(d["id"]) and not host_of(d)), key=lambda d: not d["edge"])
         hit = None
         if ready:
             mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))

@@ -55,6 +55,7 @@ DEVICE = {
     "speed": 100,                     # 이 태블릿에서 마우스가 움직이는 속도 % (보조 모니터는 윈도우 속도를 따른다)
     "side": "bottom",                 # 태블릿이 PC 화면의 어느 쪽에 있는지: bottom / top / left / right
     "edge": None,                     # 기기 배치: {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]}
+    "on": None,                       # 모니터가 아니라 다른 태블릿 옆에 붙여 두었으면 그 태블릿의 id (그때 edge 는 None, side 는 그 태블릿의 어느 쪽인지)
     "monitor_size": "auto_half",      # 해상도 (배치와 보조 모니터에 함께 쓴다). auto = 태블릿 화면, auto_half / auto_3 / auto_4 = 글자가 2~4배, 또는 "1920x1080"
     "screen": None,                   # 태블릿의 지금 화면 [w, h]. 돌리거나 접고 펴면 바뀐다 (배치 그림용)
     "spots": {},                      # 모든 태블릿의 크기 조합마다 있던 자리. 접었다 펴거나 해상도를 되돌리면 제자리로 온다

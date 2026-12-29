@@ -2,6 +2,7 @@
 
 결과는 태블릿마다 dev["side"] 와 dev["edge"] = {"monitor": [l,t,r,b], "side": 방향, "range": [시작, 끝]} 로 저장한다.
 range 는 그 변에서 태블릿이 맞닿은 구간이며, 그 구간에서 밀어야 넘어간다.
+모니터에 닿지 않고 다른 태블릿 옆에만 붙이면 dev["on"] 이 그 태블릿이고, 그 태블릿을 거쳐서만 드나든다 (접근성 방식끼리).
 왼쪽 위 좌표는 dev["monitor_pos"] 이고, 보조 모니터를 켜면 윈도우에도 그 자리에 그 크기로 붙는다.
 """
 import math
@@ -57,15 +58,36 @@ def inside(mons, x, y):
     return any(l <= x < r and t <= y < b for l, t, r, b in mons)
 
 
-def snap(mons, x, y, w, h, others=(), magnet=MAGNET):
+def host_of(dev):
+    """dev 를 붙여 둔 태블릿. 모니터에 붙어 있거나 그 태블릿을 쓸 수 없게 됐으면 None"""
+    if not dev["on"] or dev["mode"] != "access":
+        return None
+    return next((d for d in CFG["devices"] if d["id"] == dev["on"] and d is not dev and d["mode"] == "access"), None)
+
+
+def family(dev):
+    """dev 에 붙어 있는 태블릿들과, 또 거기에 붙어 있는 태블릿들의 id"""
+    found, look = set(), [dev["id"]]
+    while look:
+        ident = look.pop()
+        more = [d["id"] for d in CFG["devices"] if d["on"] == ident and d["id"] not in found and d is not dev]
+        found.update(more)
+        look += more
+    return found
+
+
+def snap(mons, x, y, w, h, others=(), magnet=MAGNET, hosts=()):
     """(x, y) 에 놓은 w x h 태블릿을 가장 가까운 빈 변에 붙인다. (모니터, 방향, x, y, 구간) 또는 None
 
-    others 는 다른 태블릿들의 (l, t, r, b). 겹치지 않게 옆으로 비켜 놓는다."""
+    others 는 다른 태블릿들의 (l, t, r, b). 겹치지 않게 옆으로 비켜 놓는다.
+    hosts 는 옆에 붙여도 되는 태블릿들 [((l, t, r, b), 붙일 수 없는 쪽)]. 모니터 자리에 그 태블릿의 사각형이 나온다."""
     best = None
     blocks = [*mons, *others]
-    for m in mons:
+    for m, closed in [*((m, None) for m in mons), *hosts]:
         l, t, r, b = m
         for side in ("bottom", "top", "left", "right"):
+            if side == closed:
+                continue
             flat = side in ("bottom", "top")
             size, first, last = (w, l, r) if flat else (h, t, b)
             keep = int(min(size, last - first) * 0.3)           # 최소한 이만큼은 맞닿게
@@ -130,6 +152,9 @@ def place_on(dev, side, along):
 
 def beside(dev, devices):
     """그림에서 dev 와 맞닿은 태블릿들 [(내 변, 태블릿, 그쪽 변, 구간 시작, 끝)]. PC 쪽 변은 PC 로 돌아오는 데 쓰므로 뺀다."""
+    def home(d):
+        return None if d["on"] else HOME[d["side"]]
+
     out = []
     if dev["mode"] != "access" or not dev["monitor_pos"]:
         return out
@@ -141,7 +166,7 @@ def beside(dev, devices):
         for edge, gap in (("right", dx - x - w), ("left", x - dx - dw), ("bottom", dy - y - h), ("top", y - dy - dh)):
             flat = edge in ("bottom", "top")
             a, z = (max(x, dx), min(x + w, dx + dw)) if flat else (max(y, dy), min(y + h, dy + dh))
-            if abs(gap) <= 2 and z > a and edge != HOME[dev["side"]] and HOME[edge] != HOME[d["side"]]:
+            if abs(gap) <= 2 and z > a and edge != home(dev) and HOME[edge] != home(d):
                 out.append((edge, d, HOME[edge], a, z))
     return out
 
@@ -191,8 +216,9 @@ class Layout(tk.Canvas):
             self.spots[dev["id"]] = tuple(dev["monitor_pos"] or self.saved_position(dev))
         for dev in CFG["devices"]:
             if not dev["monitor_pos"]:
-                self.settle(dev)
+                self.settle(dev, tablets=False)
             self.known[dev["id"]] = self.state(dev)
+        self.rescue()
         self.fit()
         self.paint()
 
@@ -224,7 +250,8 @@ class Layout(tk.Canvas):
             self.reload()
             return True
         self.pending = None
-        changed = self.recall()
+        changed = self.rescue()
+        changed = self.recall() or changed
         for dev in CFG["devices"]:
             state = self.state(dev)
             if not self.mons or not state[0] or self.known.get(dev["id"]) == state:
@@ -264,23 +291,77 @@ class Layout(tk.Canvas):
             return False
         for d in devices:
             d["monitor_pos"] = list(d["spots"][now])
+            self.spots[d["id"]] = tuple(d["monitor_pos"])
+        for d in sorted(devices, key=lambda d: bool(d["on"])):      # 붙일 태블릿이 먼저 자리를 잡아야 한다
             self.adopt(d)
             self.known[d["id"]] = self.state(d)
         return True
 
     def adopt(self, dev):
-        """윈도우에서 옮긴 자리를 그대로 받아들인다."""
+        """윈도우에서 옮긴 자리를 그대로 받아들이고, 어디에 붙어 있는지 다시 찾는다."""
         x, y = self.spots[dev["id"]] = tuple(dev["monitor_pos"])
-        found = contact(self.mons, x, y, *size_of(dev))
+        w, h = size_of(dev)
+        found = contact(self.mons, x, y, w, h)
+        if not found or found[2][1] - found[2][0] < 39:     # 모니터에는 모서리만 스치면 옆 태블릿을 따른다
+            near = [(d["id"] == dev["on"], hit[2][1] - hit[2][0], d["id"], hit[1]) for d, rect, closed in self.hosts(dev)
+                    for hit in [contact([rect], x, y, w, h)] if hit and hit[1] != closed]
+            if near:
+                _, _, dev["on"], dev["side"] = max(near)
+                dev["edge"] = None
+                return
         if found:
             monitor, side, span = found
+            dev["on"] = None
             dev["side"] = side
             dev["edge"] = {"monitor": list(monitor), "side": side, "range": list(span)}
+
+    def rect(self, dev):
+        (x, y), (w, h) = self.spots[dev["id"]], size_of(dev)
+        return x, y, x + w, y + h
+
+    def hosts(self, dev):
+        """dev 를 옆에 붙일 수 있는 태블릿들 [(태블릿, 사각형, 붙일 수 없는 쪽)]. PC 로 돌아오는 변에는 붙이지 않는다."""
+        if dev["mode"] != "access":
+            return []
+        mine = family(dev)
+        return [(d, self.rect(d), None if d["on"] else HOME[d["side"]]) for d in CFG["devices"]
+                if d is not dev and d["mode"] == "access" and d["id"] in self.spots and d["id"] not in mine]
+
+    def rescue(self):
+        """붙어 있던 태블릿이 지워지거나 다른 방식으로 바뀐 태블릿을 가까운 모니터로 옮긴다. 옮겼으면 True"""
+        lost = [d for d in CFG["devices"] if d["on"] and not host_of(d) and d["id"] in self.spots] if self.mons else []
+        for dev in lost:
+            before = self.spots[dev["id"]]
+            dev["on"] = None
+            self.settle(dev, tablets=False)
+            self.known[dev["id"]] = self.state(dev)
+            self.carry(dev, before)
+        return bool(lost)
+
+    def carry(self, dev, before):
+        """before 에 있던 dev 가 옮겨졌거나 크기가 바뀌었다. 거기 붙여 둔 태블릿들도 데려간다."""
+        for d in CFG["devices"]:
+            if d["on"] != dev["id"] or d["id"] not in self.spots:
+                continue
+            (x, y), old, (w, h) = self.spots[dev["id"]], self.spots[d["id"]], size_of(d)
+            l, t, r, b = self.rect(dev)
+            nx, ny = old[0] + x - before[0], old[1] + y - before[1]
+            self.spots[d["id"]] = {"right": (r, ny), "left": (l - w, ny), "bottom": (nx, b), "top": (nx, t - h)}[d["side"]]
+            self.settle(d, (), 0)
+            self.known[d["id"]] = self.state(d)
+            self.carry(d, old)
 
     def follow(self, names):
         """모니터를 옮기면 거기 붙여 둔 태블릿도 따라간다. 켜져 있는 보조 모니터는 윈도우가 정한 자리를 쓴다."""
         moved = {old: names[n] for n, old in self.names.items() if n in names and names[n] != old}
         mons = list(names.values())
+
+        def shift(host, dx, dy):
+            for d in CFG["devices"]:
+                if d["on"] == host["id"] and d["monitor_pos"]:
+                    d["monitor_pos"] = [d["monitor_pos"][0] + dx, d["monitor_pos"][1] + dy]
+                    shift(d, dx, dy)
+
         for dev in CFG["devices"]:
             edge = dev["edge"]
             new = moved.get(tuple(edge["monitor"])) if edge else None
@@ -292,6 +373,7 @@ class Layout(tk.Canvas):
                 old, side = edge["monitor"], edge["side"]
                 x, y = x + new[0] - old[0], y + new[1] - old[1]
                 x, y = {"bottom": (x, new[3]), "top": (x, new[1] - h), "right": (new[2], y), "left": (new[0] - w, y)}[side]
+                shift(dev, x - dev["monitor_pos"][0], y - dev["monitor_pos"][1])
                 dev["monitor_pos"] = [x, y]
             found = contact(mons, x, y, w, h)
             if found:
@@ -302,21 +384,21 @@ class Layout(tk.Canvas):
         """새 태블릿을 다른 태블릿과 겹치지 않는 자리에 놓는다."""
         if self.mons:
             self.spots[dev["id"]] = self.saved_position(dev)
-            self.settle(dev)
+            self.settle(dev, tablets=False)
 
     def resize(self, dev, old):
         """dev 의 크기가 old 에서 바뀌었다. 맞닿아 있던 다른 태블릿도 틈이 생기거나 겹치지 않게 따라 움직인다."""
         x, y = dev["monitor_pos"]
         touching = []
         for d in CFG["devices"]:
-            if d is dev or d["mode"] == "monitor" or not d["monitor_pos"]:
+            if d is dev or d["mode"] == "monitor" or not d["monitor_pos"] or d["on"] or d["id"] == dev["on"]:
                 continue
             (dx, dy), (dw, dh) = d["monitor_pos"], size_of(d)
             if dy < y + old[1] and dy + dh > y and dx in (x + old[0], x - dw):
                 touching.append((d, "right" if dx > x else "left"))
             elif dx < x + old[0] and dx + dw > x and dy in (y + old[1], y - dh):
                 touching.append((d, "bottom" if dy > y else "top"))
-        now = size_of(dev)
+        now, was = size_of(dev), (x, y)
         self.spots[dev["id"]] = resized_spot(dev, old)
         self.settle(dev, [d["id"] for d, _ in touching], 0)
         x, y = dev["monitor_pos"]
@@ -325,19 +407,27 @@ class Layout(tk.Canvas):
             self.spots[d["id"]] = {"right": (x + now[0], dy), "left": (x - dw, dy), "bottom": (dx, y + now[1]), "top": (dx, y - dh)}[edge]
             self.settle(d, (), 0)
             self.known[d["id"]] = self.state(d)
+            self.carry(d, (dx, dy))
+        self.carry(dev, was)
 
-    def settle(self, dev, skip=(), magnet=MAGNET):
-        others = []
-        for d in CFG["devices"]:
-            if d is not dev and d["id"] in self.spots and d["id"] not in skip:
-                (x, y), (w, h) = self.spots[d["id"]], size_of(d)
-                others.append((x, y, x + w, y + h))
-        found = snap(self.mons, *self.spots[dev["id"]], *size_of(dev), others, magnet)
+    def settle(self, dev, skip=(), magnet=MAGNET, tablets=None):
+        """가까운 자리에 붙인다. tablets 면 다른 태블릿 옆에도 붙인다 (정하지 않으면 지금 그렇게 붙어 있을 때만)."""
+        if tablets is None:
+            tablets = bool(dev["on"])
+        mine = family(dev)          # 붙어 있는 태블릿들은 따라 움직이므로 막지 않는다
+        others = [self.rect(d) for d in CFG["devices"]
+                  if d is not dev and d["id"] in self.spots and d["id"] not in skip and d["id"] not in mine]
+        hosts = [(rect, closed) for d, rect, closed in self.hosts(dev) if d["id"] not in skip] if tablets else []
+        found = snap(self.mons, *self.spots[dev["id"]], *size_of(dev), others, magnet, hosts)
         if not found:
             return False
         monitor, side, x, y, span = found
         self.spots[dev["id"]] = (x, y)
         dev["monitor_pos"] = [x, y]
+        if monitor not in self.mons:
+            self.adopt(dev)
+            return True
+        dev["on"] = None
         dev["side"] = side
         dev["edge"] = {"monitor": list(monitor), "side": side, "range": list(span)}
         return True
@@ -448,7 +538,8 @@ class Layout(tk.Canvas):
         dev, _, _, before = self.drag
         self.drag = None
         if self.spots[dev["id"]] != before:     # 누르기만 한 것은 고르기
-            if self.settle(dev):
+            if self.settle(dev, tablets=True):
+                self.carry(dev, before)
                 for d in CFG["devices"]:        # 새로 놓았으니 다른 크기일 때의 옛 자리는 잊는다
                     d["spots"] = {}
                 self.known[dev["id"]] = self.state(dev)

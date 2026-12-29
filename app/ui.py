@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageTk
 import display
 import updater
 from common import APK, APP_DIR, CFG, DEVICE, FROZEN, PACKAGE, ROOT, VERSION, adb, devices, log, new_device, save_config, title
-from layout import Layout, SIDE_NAMES, doors, size_of
+from layout import Layout, SIDE_NAMES, doors, host_of, size_of
 
 # 바탕 / 패널 / 패널 안의 칸 / 입력칸 / 선 / 고른 항목
 BG, PANEL, FIELD, DEEP, LINE, CHOSEN = "#1e1f22", "#2b2d31", "#383a40", "#1e1f22", "#3a3c42", "#263146"
@@ -339,6 +339,7 @@ def run(ctl, ui_q):
         dev["mode"] = next(key for key, text in MODE_NAMES.items() if text == name)
         if dev["mode"] == "monitor" and dev["turn"] == "auto" and dev["screen"]:
             dev["portrait"] = dev["screen"][0] < dev["screen"][1]       # 켜지기 전부터 지금 돌려 둔 방향으로 그린다
+        layout.sync()           # 옆에 붙여 둔 태블릿이 있으면 모니터로 옮긴다
         save_config()
         ctl.start(dev["id"])
         show_device()
@@ -697,6 +698,9 @@ def run(ctl, ui_q):
     def describe():
         dev = selected()
         hint = "이 자리에 보조 화면이 붙습니다" if dev["mode"] == "monitor" else "초록 선에서 마우스를 밀면 넘어갑니다"
+        host = host_of(dev)
+        if host:
+            return where.configure(text=f"{title(dev)}: {title(host)} {SIDE_NAMES[dev['side']]}  ·  {title(host)}에서 초록 선을 밀면 넘어갑니다")
         sides = dict.fromkeys([dev["side"], *(d[1] for d in doors(dev, layout.mons))])
         where.configure(text=f"{title(dev)}: {', '.join(SIDE_NAMES[s] for s in sides)}  ·  {hint}")
 
