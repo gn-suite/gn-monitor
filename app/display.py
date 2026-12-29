@@ -158,6 +158,25 @@ def sizes(name=None):
     return sorted(found, reverse=True)
 
 
+def has_mode(width, height, fps):
+    """드라이버 목록에 이 해상도와 주사율이 함께 있는지"""
+    name, i = virtual_device(), 0
+    while name:
+        dm = mode(name, i)
+        if not dm:
+            break
+        if (dm.dmPelsWidth, dm.dmPelsHeight) in ((width, height), (height, width)) and dm.dmDisplayFrequency == fps:
+            return True
+        i += 1
+    return False
+
+
+def rate(name):
+    """켜져 있는 모니터의 주사율"""
+    dm = mode(name, -1)
+    return dm.dmDisplayFrequency if dm else 60
+
+
 def best_size(name, want_w, want_h):
     """드라이버가 지원하는 크기 중 원하는 크기에 가장 가까운 것."""
     found = sizes(name)
@@ -220,22 +239,22 @@ def _edit_settings(change, done):
 refused = set()         # 드라이버가 받지 않은 해상도. 다시 시도하면 화면만 계속 깜빡인다
 
 
-def ensure_size(width, height):
-    """드라이버 목록에 없는 해상도를 추가한다."""
+def ensure_size(width, height, fps=60):
+    """드라이버 목록에 없는 해상도와 주사율을 추가한다."""
     size = (max(width, height), min(width, height))
-    line = f"<resolution><width>{size[0]}</width><height>{size[1]}</height><refresh_rate>60</refresh_rate></resolution>"
+    line = f"<resolution><width>{size[0]}</width><height>{size[1]}</height><refresh_rate>{fps}</refresh_rate></resolution>"
 
     def change(text):
         return text if line in text else text.replace("</resolutions>", f"    {line}\n    </resolutions>", 1)
 
     with LOCK:
-        if size in sizes():
+        if has_mode(*size, fps):
             return True
-        if size in refused:
+        if (*size, fps) in refused:
             return False
-        done = _edit_settings(change, lambda: size in sizes())
+        done = _edit_settings(change, lambda: has_mode(*size, fps))
         if not done:
-            refused.add(size)
+            refused.add((*size, fps))
         return done
 
 
@@ -262,7 +281,7 @@ def beside(edge, w, h):
             "left": (left - w, middle - h // 2), "right": (right, middle - h // 2)}[edge["side"]]
 
 
-def attach(name, width, height, side, portrait=False, position=None, edge=None):
+def attach(name, width, height, side, portrait=False, position=None, edge=None, fps=60):
     """가상 모니터 name 을 확장 모니터로 켠다. (x, y, w, h) 를 돌려준다."""
     size = best_size(name, width, height)
     if not size:
@@ -285,11 +304,11 @@ def attach(name, width, height, side, portrait=False, position=None, edge=None):
         x, y = beside(edge, w, h)
     if position:  # 사용자가 직접 배치한 자리 (겹치면 윈도우가 알아서 붙인다)
         x, y = position
-    if any(d[0] == name and d[2] for d in devices()) and current(name) == (x, y, w, h):
+    if any(d[0] == name and d[2] for d in devices()) and current(name) == (x, y, w, h) and rate(name) == fps:
         return x, y, w, h       # 이미 그대로다. 다시 적용하면 다른 태블릿 화면까지 끊긴다
     dm = DEVMODE(dmSize=ctypes.sizeof(DEVMODE), dmFields=DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION,
                  dmDisplayOrientation=1 if portrait else 0,
-                 dmPositionX=x, dmPositionY=y, dmPelsWidth=w, dmPelsHeight=h, dmDisplayFrequency=60)
+                 dmPositionX=x, dmPositionY=y, dmPelsWidth=w, dmPelsHeight=h, dmDisplayFrequency=fps)
     if not _apply(name, dm):
         subprocess.run(["DisplaySwitch.exe", "/extend"], creationflags=NO_WINDOW, timeout=20)
         for extra in virtual_devices():     # 쓰지 않는 가상 모니터까지 켜지므로 다시 끈다

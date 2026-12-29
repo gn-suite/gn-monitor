@@ -327,12 +327,13 @@ public class AgentService extends AccessibilityService {
             if (!size.has("fit")) break;
             // PC 가 모니터를 켜기 전에 이 크기를 재생할 수 있는지 물어본다
             int[] can = MonitorActivity.playable(size.getJSONArray("fit").getInt(0), size.getJSONArray("fit").getInt(1));
-            write(s, new JSONObject().put("w", can[0]).put("h", can[1]).toString());
+            write(s, new JSONObject().put("w", can[0]).put("h", can[1])
+                    .put("fps", MonitorActivity.fluent(this, can[0], can[1], size.optInt("fps", 60))).toString());
         }
         int w = size.getInt("w"), h = size.getInt("h");
         if (w < 64 || h < 64 || w > 7680 || h > 4320) throw new IOException("bad size");
         s.setSoTimeout(10000);
-        MonitorActivity.offer(new MonitorActivity.Stream(s, s.getInputStream(), w, h, size.optBoolean("auto")));
+        MonitorActivity.offer(new MonitorActivity.Stream(s, s.getInputStream(), w, h, Math.max(10, Math.min(240, size.optInt("fps", 60))), size.optBoolean("auto")));
         main.post(() -> {
             wake();
             startActivity(new Intent(this, MonitorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

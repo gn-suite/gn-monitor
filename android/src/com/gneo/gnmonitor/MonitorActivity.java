@@ -1,9 +1,11 @@
 package com.gneo.gnmonitor;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -12,6 +14,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -35,12 +38,13 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
     static final class Stream {
         final SSLSocket socket;
         final InputStream in;
-        final int width, height;
+        final int width, height, fps;
         final boolean auto;             // 태블릿을 돌리면 PC 화면도 따라 돈다
         volatile boolean leaving;       // 사용자가 화면을 닫아서 PC 에 알리는 중
 
-        Stream(SSLSocket socket, InputStream in, int width, int height, boolean auto) {
+        Stream(SSLSocket socket, InputStream in, int width, int height, int fps, boolean auto) {
             this.auto = auto;
+            this.fps = fps;
             this.socket = socket;
             this.in = in;
             this.width = width;
@@ -199,13 +203,21 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         int[] now = screen();
         if (folded() == shown && !(s.auto && now[0] >= now[1] != s.width >= s.height)) return false;
         end('R');
-        waiting = true;
-        root.postDelayed(() -> {
-            waiting = false;
-            closeIfIdle();
-        }, 20000);
+        hold();
         return true;
     }
+
+    /** 곧 새 영상이 온다. 20초 안에 오지 않으면 닫는다. */
+    private void hold() {
+        waiting = true;
+        root.removeCallbacks(giveUp);
+        root.postDelayed(giveUp, 20000);
+    }
+
+    private final Runnable giveUp = () -> {
+        waiting = false;
+        closeIfIdle();
+    };
 
     @Override
     public void onConfigurationChanged(Configuration c) {
@@ -299,9 +311,30 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         return new int[]{w, h};
     }
 
+    /** 화면 주사율과 디코더가 따라올 수 있는, want 이하의 가장 높은 초당 장면 수 */
+    static int fluent(Context context, int w, int h, int want) {
+        if (want <= 60) return want;
+        MediaCodec codec = null;
+        try {
+            float screen = 0;
+            for (Display.Mode m : context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getSupportedModes()) {
+                screen = Math.max(screen, m.getRefreshRate());
+            }
+            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            double decoder = codec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    .getVideoCapabilities().getSupportedFrameRatesFor(w, h).getUpper() * 1.1;       // 적힌 한도를 조금 넘는 것은 따라온다
+            return Math.max(60, Math.min(want, (int) Math.min(screen + 0.5, decoder) / 10 * 10));
+        } catch (Exception e) {
+            Log.i(TAG, "frame rate: " + e);
+        } finally {
+            if (codec != null) codec.release();
+        }
+        return 60;
+    }
+
     private void decode(Stream s, Surface target) {
         MediaCodec codec = null;
-        boolean played = false;
+        Screen screen = null;
         try {
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, s.width, s.height);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 << 20);
@@ -309,63 +342,94 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(format, target, null, 0);
             codec.start();
+            screen = new Screen(codec);
+            screen.start();
             // 알려 주지 않으면 90Hz 화면에서 45fps 로 나올 수 있다
-            if (Build.VERSION.SDK_INT >= 30) target.setFrameRate(60, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            if (Build.VERSION.SDK_INT >= 30) target.setFrameRate(s.fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
             DataInputStream in = new DataInputStream(s.in);
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             byte[] frame = new byte[1 << 20];
             long pts = 0, begun = 0;
             while (current == s) {
                 int length = in.readInt();
+                if (length == -1) {     // PC 가 설정을 바꿔 바로 다시 잇는다. 그동안 화면을 닫지 않는다
+                    runOnUiThread(this::hold);
+                    continue;
+                }
                 if (length <= 0 || length > (4 << 20)) throw new IOException("bad frame " + length);
                 if (length > frame.length) frame = new byte[length];
                 in.readFully(frame, 0, length);
                 int index;
                 while ((index = codec.dequeueInputBuffer(10000)) < 0) {
                     if (current != s) return;
-                    played |= drain(codec, info);
-                    if (!played) stalled(begun);
+                    screen.check(begun);
                 }
                 ByteBuffer buffer = codec.getInputBuffer(index);
                 buffer.clear();
                 buffer.put(frame, 0, length);
-                codec.queueInputBuffer(index, 0, length, pts += 16666, 0);
-                played |= drain(codec, info);
+                codec.queueInputBuffer(index, 0, length, pts += 1000000 / s.fps, 0);
                 if (begun == 0) begun = SystemClock.elapsedRealtime();
-                if (!played) stalled(begun);
+                screen.check(begun);
             }
         } catch (Exception e) {
             Log.i(TAG, "video: " + e);
-            if (!played && !(e instanceof IOException) && current == s) {
+            if ((screen == null || !screen.played) && !(e instanceof IOException) && current == s) {
                 end('X');       // 한 장면도 못 보여 줬다. PC 가 같은 크기로 계속 다시 잇지 않게 알린다
                 runOnUiThread(this::closeIfIdle);
             }
         } finally {
+            if (screen != null) screen.finish();
             if (codec != null) codec.release();
             if (!s.leaving) close(s);
             runOnUiThread(() -> {
                 // 새 연결이 오지 않았으면 화면을 닫는다
                 if (current == s) {
                     current = null;
-                    finish();
+                    closeIfIdle();
                 }
             });
         }
     }
 
-    /** 오류도 없이 아무것도 내보내지 않는 디코더가 있다. */
-    private static void stalled(long begun) {
-        if (begun != 0 && SystemClock.elapsedRealtime() - begun > 8000) throw new IllegalStateException("no picture");
-    }
+    /** 풀린 장면을 나오는 대로 바로 보여 준다. 다음 장면이 올 때까지 기다리면 늦고, 몰려서 건너뛰기도 한다. */
+    private static final class Screen extends Thread {
+        private final MediaCodec codec;
+        private volatile boolean done;
+        private volatile RuntimeException broken;
+        volatile boolean played;
 
-    /** 보여 준 장면이 있으면 true */
-    private static boolean drain(MediaCodec codec, MediaCodec.BufferInfo info) {
-        boolean any = false;
-        int out;
-        while ((out = codec.dequeueOutputBuffer(info, 0)) >= 0) {
-            codec.releaseOutputBuffer(out, true);
-            any = true;
+        Screen(MediaCodec codec) {
+            super("gnmonitor-screen");
+            this.codec = codec;
         }
-        return any;
+
+        @Override
+        public void run() {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            try {
+                while (!done) {
+                    int out = codec.dequeueOutputBuffer(info, 10000);
+                    if (out < 0) continue;
+                    codec.releaseOutputBuffer(out, true);
+                    played = true;
+                }
+            } catch (RuntimeException e) {
+                broken = e;
+            }
+        }
+
+        /** 디코더가 멈췄으면 예외. 오류도 없이 아무것도 내보내지 않는 디코더도 있다. */
+        void check(long begun) {
+            RuntimeException e = broken;
+            if (e != null) throw e;
+            if (!played && begun != 0 && SystemClock.elapsedRealtime() - begun > 8000) throw new IllegalStateException("no picture");
+        }
+
+        /** 디코더를 없애기 전에 부른다. */
+        void finish() {
+            done = true;
+            try {
+                join(1000);
+            } catch (InterruptedException ignored) { }
+        }
     }
 }

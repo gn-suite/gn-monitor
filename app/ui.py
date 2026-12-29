@@ -351,24 +351,24 @@ def run(ctl, ui_q):
     extra = box(inner)
     extra.pack(fill="both", expand=True)
 
-    def slider(parent, name, low, high, value, command):
-        """%를 고르는 막대. 돌려주는 함수로 값만 바꿔 보여 줄 수 있다."""
+    def slider(parent, name, low, high, value, command, step=5, text="{}%".format, room=44):
+        """값을 고르는 가로 막대. 돌려주는 함수로 값만 바꿔 보여 줄 수 있다."""
         line = field(parent, name)
-        number = label(line, "", MUTED, SMALL, width=44, anchor="e")
+        number = label(line, "", MUTED, SMALL, width=room, anchor="e")
 
         def moved(v):
-            v = int(round(v / 5) * 5)
-            number.configure(text=f"{v}%")
+            v = int(round(v / step) * step)
+            number.configure(text=text(v))
             command(v)
 
-        bar = ctk.CTkSlider(line, from_=low, to=high, number_of_steps=(high - low) // 5, width=250, height=18, command=moved,
+        bar = ctk.CTkSlider(line, from_=low, to=high, number_of_steps=(high - low) // step, width=250, height=18, command=moved,
                             fg_color=DEEP, progress_color=ACCENT, button_color="white", button_hover_color="#dbe7ff")
         bar.pack(side="left")
         number.pack(side="left")
 
         def show(v):
             bar.set(v)
-            number.configure(text=f"{v}%")
+            number.configure(text=text(v))
 
         show(value)
         return show
@@ -531,6 +531,28 @@ def run(ctl, ui_q):
 
     turn = segment(field(monitor_box, "화면 방향"), list(turns.values()), apply_turn)
     turn.pack(side="left")
+    tuning = {}
+
+    def tune(key, value):
+        """막대를 멈추면 그때 한 번만 적용한다."""
+        dev = selected()
+        if dev[key] == value:
+            return
+        dev[key] = value
+        if key in tuning:
+            root.after_cancel(tuning[key])
+
+        def apply():
+            tuning.pop(key, None)
+            save_config()
+            target = ctl.targets.get(dev["id"])
+            if hasattr(target, "retune"):
+                target.retune(key)
+
+        tuning[key] = root.after(600, apply)
+
+    show_fps = slider(monitor_box, "부드러움", 30, 120, 60, lambda v: tune("fps", v), 10, "{}fps".format, 62)
+    show_mbps = slider(monitor_box, "화질", 0, 100, 0, lambda v: tune("mbps", v), 5, lambda v: f"{v}Mbps" if v else "자동", 62)
     line = field(monitor_box, "윈도우")
     button(line, "디스플레이 설정 열기", lambda: os.startfile("ms-settings:display")).pack(side="left")
 
@@ -679,6 +701,8 @@ def run(ctl, ui_q):
             fill_sizes()
             size_box.pack(fill="x")
             turn.set(turns[dev["turn"]])
+            show_fps(dev["fps"])
+            show_mbps(dev["mbps"])
             monitor_box.pack(fill="x")
             if not display.installed():
                 driver_box.pack(fill="x")
