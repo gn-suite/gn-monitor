@@ -50,6 +50,47 @@ def devices():
         i += 1
 
 
+class GUID(ctypes.Structure):
+    _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+
+class OUTPUT(ctypes.Structure):     # DXGI_OUTPUT_DESC
+    _fields_ = [("name", wintypes.WCHAR * 32), ("rect", wintypes.RECT), ("attached", wintypes.BOOL),
+                ("rotation", ctypes.c_uint), ("monitor", ctypes.c_void_p)]
+
+
+def outputs():
+    """첫 그래픽카드에 연결된 모니터 이름들. ddagrab 의 output_idx 와 순서가 같다."""
+    pointer = ctypes.POINTER(ctypes.c_void_p)
+
+    def call(obj, index, *args, types=()):      # COM 함수표의 index 번째 함수
+        table = ctypes.cast(ctypes.cast(obj, pointer)[0], pointer)
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[index])(obj, *args)
+
+    def items(obj, index):                      # EnumAdapters, EnumOutputs
+        i, item = 0, ctypes.c_void_p()
+        while call(obj, index, i, ctypes.byref(item), types=(ctypes.c_uint, pointer)) == 0:
+            yield item
+            call(item, 2)                       # Release
+            i, item = i + 1, ctypes.c_void_p()
+
+    names, factory = [], ctypes.c_void_p()
+    # IDXGIFactory1
+    iid = GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
+    if ctypes.windll.dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)):
+        return names
+    for number, adapter in enumerate(items(factory, 7)):
+        if number == 0:
+            for output in items(adapter, 7):
+                desc = OUTPUT()
+                if call(output, 7, ctypes.byref(desc), types=(ctypes.c_void_p,)) == 0:
+                    names.append(desc.name)
+                else:
+                    names.append("")            # 번호가 밀리지 않게 자리를 남긴다
+    call(factory, 2)
+    return names
+
+
 def virtual_devices():
     """가상 모니터 이름들 (번호 순)."""
     names = [d[0] for d in devices() if d[1] == DRIVER_NAME]
