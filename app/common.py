@@ -39,6 +39,7 @@ DEFAULTS = {
     "cursor_alpha": 100,              # 불투명도 %
     "share_clipboard": True,          # 복사한 글자를 PC 와 태블릿이 함께 쓴다
     "pc_id": "",                      # 태블릿이 PC 를 구별하는 번호 (처음 켤 때 정한다)
+    "standby": True,                  # 5분 동안 안 쓰는 태블릿에 시계 화면을 띄운다 (보조 모니터는 빼고)
     "share_captures": True,           # 태블릿에서 캡처하면 PC 로 가져온다
 }
 DEVICE = {

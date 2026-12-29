@@ -89,6 +89,10 @@ class DebugTarget:
         if self.fx:
             self.fx.stop()
 
+    def standby(self, show=False):
+        if self.fx:
+            self.fx.standby(show)
+
     def send_clip(self, text):
         self._send(("clip", text))
 

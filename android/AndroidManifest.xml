@@ -27,6 +27,8 @@
             android:name=".MonitorActivity"
             android:exported="false"
             android:launchMode="singleTask"
+            android:taskAffinity="com.gneo.gnmonitor.screen"
+            android:excludeFromRecents="true"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|locale|layoutDirection"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />

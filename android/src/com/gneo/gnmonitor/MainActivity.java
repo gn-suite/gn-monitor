@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
         version.setText("지엔 모니터  ·  v" + Updater.installed(this));
         page.addView(version, spaced(-2, 2));
         updater = new Updater(this);
-        update = small("", ACCENT, Color.WHITE, v -> { updater.install(); showUpdate(); });
+        update = small("", ACCENT, Color.WHITE, v -> { updater.press(); showUpdate(); });
         LinearLayout.LayoutParams at = spaced(-2, 14);
         at.height = dp(42);
         page.addView(update, at);
@@ -233,8 +233,9 @@ public class MainActivity extends Activity {
 
     private void showUpdate() {
         String now = updater.label();
-        update.setVisibility(now.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!now.contentEquals(update.getText())) update.setText(now);
+        if (now.contentEquals(update.getText())) return;
+        update.setText(now);
+        update.setBackground(round(updater.available() ? ACCENT : Color.rgb(58, 61, 67), 18));
     }
 
     private final Runnable refresh = new Runnable() {

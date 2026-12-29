@@ -37,7 +37,7 @@ final class Updater {
 
     private final Activity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean checking, busy, waitingAllow, asked;
+    private boolean checking, failed, busy, waitingAllow, asked;
     private static long installing;         // 설치를 허락한 때. 화면을 닫았다 다시 열어도 알아야 한다
     private String message = "";
 
@@ -99,10 +99,16 @@ final class Updater {
         return activity.getSharedPreferences("update", Context.MODE_PRIVATE);
     }
 
-    /** 버튼에 쓸 글자. 최신이면 빈 글자. */
+    /** 지금 앱보다 새 버전을 찾아 두었는지 */
+    boolean available() {
+        return newer(prefs().getString("version", ""), installed(activity));
+    }
+
+    /** 버튼에 쓸 글자 */
     String label() {
         String found = prefs().getString("version", "");
-        if (!newer(found, installed(activity))) return "";
+        if (!available()) return checking ? "확인하는 중…" : failed ? "확인하지 못했습니다  ·  다시 확인"
+                : found.isEmpty() ? "업데이트 확인" : "최신 버전입니다  ·  업데이트 확인";
         return installing() ? "설치 중… 잠시 기다려 주세요" : busy ? "받는 중…" : !message.isEmpty() ? message : "새 버전 v" + found + "  ·  업데이트";
     }
 
@@ -130,15 +136,31 @@ final class Updater {
             if (activity.getPackageManager().canRequestPackageInstalls()) install();
         }
         long now = System.currentTimeMillis(), last = prefs().getLong("checked", 0);
-        if (checking || now >= last && now - last < EVERY) return;
+        if (now < last || now - last >= EVERY) check();
+    }
+
+    /** 버튼을 눌렀을 때: 새 버전이 있으면 설치하고, 없으면 바로 확인한다. */
+    void press() {
+        if (available()) install();
+        else check();
+    }
+
+    private void check() {
+        if (checking) return;
         checking = true;
         new Thread(() -> {
+            boolean ok = false;
             try {
                 find();
+                ok = true;
             } catch (Exception e) {
                 Log.i("GNMonitor", "update check: " + e);
             }
-            main.post(() -> checking = false);
+            boolean done = ok;
+            main.post(() -> {
+                checking = false;
+                failed = !done;
+            });
         }).start();
     }
 

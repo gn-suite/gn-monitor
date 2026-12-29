@@ -55,6 +55,10 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         if (visible != null) visible.runOnUiThread(visible::startIfReady);
     }
 
+    static synchronized boolean showing() {
+        return visible != null;
+    }
+
     private static synchronized Stream take() {
         Stream s = pending;
         pending = null;
@@ -86,6 +90,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
     private Surface surface;
     private volatile Stream current;
     private final Runnable settled = this::refolded;
+    private boolean waiting;    // 접거나 돌려서 PC 가 새 크기로 다시 이어 주기를 기다리는 중
     private long shown;         // 이 영상을 받기 시작했을 때의 화면 크기
 
     @Override
@@ -128,6 +133,14 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         synchronized (MonitorActivity.class) {
             visible = this;
         }
+        AgentService service = AgentService.self;
+        if (service != null) service.inUse();
+        // 보여 줄 영상 없이 열렸으면 까만 화면만 남으므로 닫는다
+        root.postDelayed(this::closeIfIdle, 3000);
+    }
+
+    private void closeIfIdle() {
+        if (current == null && !waiting) finish();
     }
 
     @Override
@@ -136,6 +149,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
             if (visible == this) visible = null;
         }
         leaveStream();
+        closeIfIdle();      // 남겨 두면 다음에 앱을 열 때 까만 화면이 나온다
         super.onStop();
     }
 
@@ -183,8 +197,10 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         int[] now = screen();
         if (folded() == shown && !(s.auto && now[0] >= now[1] != s.width >= s.height)) return false;
         end('R');
+        waiting = true;
         root.postDelayed(() -> {
-            if (current == null) finish();
+            waiting = false;
+            closeIfIdle();
         }, 20000);
         return true;
     }
@@ -228,6 +244,7 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
         if (s == null) return;
         stopStream();
         current = s;
+        waiting = false;
         shown = folded();
         // PC 가 고른 가로/세로에 맞춰 화면을 돌린다
         setRequestedOrientation(s.auto ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER : s.width >= s.height

@@ -7,6 +7,7 @@
 """
 import ctypes
 import queue
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -500,7 +501,13 @@ class Controller:
 def main():
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     kernel32.CreateMutexW(None, False, "gnmonitor-single-instance")
-    if ctypes.get_last_error() == 183:  # 이미 실행 중
+    running = ctypes.get_last_error() == 183
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    show = wintypes.HANDLE(kernel32.CreateEventW(None, False, False, "gnmonitor-show"))
+    if running:     # 이미 켜져 있으면 그 창을 앞으로 꺼낸다
+        if "--minimized" not in sys.argv:
+            user32.AllowSetForegroundWindow(-1)
+            kernel32.SetEvent(show)
         return
     log.info("시작 v%s %s", VERSION, [(title(d), d["mode"], d["side"]) for d in CFG["devices"]])
     try:
@@ -510,6 +517,12 @@ def main():
     ui_q = queue.Queue()
     share.notify = lambda text: ui_q.put(("toast", text))
     threading.Thread(target=share.watch, daemon=True).start()
+
+    def wait_show():
+        while kernel32.WaitForSingleObject(show, -1) == 0:
+            ui_q.put(("show", None))
+
+    threading.Thread(target=wait_show, daemon=True).start()
     ui.run(Controller(ui_q), ui_q)
     log.info("종료")
 

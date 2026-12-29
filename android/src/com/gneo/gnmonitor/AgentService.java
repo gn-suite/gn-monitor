@@ -97,12 +97,18 @@ public class AgentService extends AccessibilityService {
     private boolean pressed;            // 마우스 왼쪽 버튼을 누르고 있는지
     private Finger finger;
     private Share share;
+    private Standby standby;
     private final java.util.ArrayDeque<JSONObject> held = new java.util.ArrayDeque<>();     // 클립보드를 읽는 동안 들어온 글쇠
     private View awake;                 // 연결된 동안 화면이 저절로 꺼지지 않게 하는 보이지 않는 창
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (share != null && client != null) share.event(event);
+        int type = event.getEventType();
+        boolean typed = type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED;
+        if (share != null && client != null && !typed) share.event(event);
+        String from = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        if (standby != null && (typed || type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                && !from.equals(getPackageName()) && !from.equals("com.android.systemui")) standby.active();    // 알람이나 전화 화면이 떠도 시계를 걷는다
     }
 
     @Override
@@ -115,6 +121,7 @@ public class AgentService extends AccessibilityService {
         wm = getSystemService(WindowManager.class);
         finger = new Finger(this, main);
         share = new Share(this, main);
+        standby = new Standby(this, main);
         SharedPreferences p = prefs();
         if (!p.contains("code")) newCode();
         new Thread(this::serve, "gnmonitor-server").start();
@@ -126,6 +133,7 @@ public class AgentService extends AccessibilityService {
         running = false;
         self = null;
         if (share != null) share.stop();
+        if (standby != null) standby.close();
         hideCursor();
         keepAwake(false);
         SSLServerSocket oldServer = server;
@@ -268,6 +276,7 @@ public class AgentService extends AccessibilityService {
             owner = true;
             main.post(() -> {
                 leave();        // 앞 연결이 남긴 커서나 눌린 버튼을 정리한다
+                standby.stop(); // 켤지는 PC 가 바로 알려 준다
                 keepAwake(client != null);
             });
             measure();
@@ -290,6 +299,7 @@ public class AgentService extends AccessibilityService {
                 main.post(() -> {
                     leave();
                     keepAwake(client != null);
+                    if (client == null) standby.stop();
                 });
             }
         }
@@ -412,6 +422,10 @@ public class AgentService extends AccessibilityService {
         share.baseline();
     }
 
+    void inUse() {
+        if (standby != null) standby.active();
+    }
+
     void settingsChanged() {
         keepAwake(client != null);
     }
@@ -475,7 +489,20 @@ public class AgentService extends AccessibilityService {
     // ---------------------------------------------------------------- 명령
     private void handle(JSONObject m) {
         try {
-            switch (m.getString("t")) {
+            String kind = m.getString("t");
+            if (!kind.equals("ping") && !kind.equals("standby") && !kind.equals("clip") && !kind.equals("leave")) {
+                boolean covered = standby.showing();
+                standby.active();
+                if (covered && kind.equals("shot")) {       // 시계가 걷힌 다음에 찍는다
+                    main.postDelayed(share::capture, 300);
+                    return;
+                }
+            }
+            switch (kind) {
+                case "standby":     // 한동안 안 쓰면 시계를 띄울지
+                    if (m.optBoolean("show")) standby.preview();
+                    else standby.set(m.optBoolean("on"), m.optLong("sec", 300));
+                    break;
                 case "enter":
                     enter(m.getString("side"), (float) m.optDouble("f", 0.5), (float) m.optDouble("push", 120),
                             m.optString("at", ""), m.optJSONArray("exits"));

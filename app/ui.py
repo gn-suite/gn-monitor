@@ -716,10 +716,11 @@ def run(ctl, ui_q):
 
     button(share_head, "태블릿 화면 캡처", capture).pack(side="right")
 
-    def switch(parent, text, key):
+    def switch(parent, text, key, after=lambda: None):
         def changed():
             CFG[key] = bool(s.get())
             save_config()
+            after()
 
         s = toggle(parent, text, changed)
         if CFG[key]:
@@ -728,6 +729,18 @@ def run(ctl, ui_q):
 
     switch(place, "복사한 글자를 PC와 태블릿이 같이 쓰기", "share_clipboard").pack(anchor="w", pady=3)
     switch(place, "태블릿에서 캡처하면 PC로 가져오기 (조작 중 PrtSc 도 가능)", "share_captures").pack(anchor="w", pady=3)
+
+    def tell_standby(show=False):
+        found = [t for t in list(ctl.targets.values()) if hasattr(t, "standby") and t.ready.is_set()]       # 보조 모니터는 빠진다
+        for target in found:
+            target.standby(show)
+        if show and not found:
+            ui_q.put(("toast", "먼저 태블릿을 연결해 주세요"))
+
+    line = box(place)
+    line.pack(fill="x", pady=3)
+    switch(line, "태블릿을 5분 동안 안 쓰면 시계 화면 띄우기", "standby", tell_standby).pack(side="left")
+    button(line, "미리 보기", lambda: tell_standby(True), height=26).pack(side="right")
 
     # ---------------------------------------------------------------- 아래쪽 줄
     def do_install_app():
@@ -924,6 +937,10 @@ def run(ctl, ui_q):
                         return False
                 elif kind == "remote":
                     root.title(f"{val} 제어 중 - GN Monitor" if val else "GN Monitor")     # 작업 표시줄에서도 보인다
+                elif kind == "show":        # 켜져 있는데 아이콘을 또 눌렀다
+                    root.deiconify()
+                    root.lift()
+                    root.focus_force()
                 elif kind == "toast":
                     close("toast")
                     wins["toast"] = overlay(val, 380, 52)
@@ -946,4 +963,11 @@ def run(ctl, ui_q):
         root.after(8000, periodic)
     if "--minimized" in sys.argv:
         root.iconify()
+
+        def lower():            # 창 도구가 시작하면서 창을 아예 숨기거나(작업표시줄에도 없음) 다시 띄우므로 자리 잡은 뒤에 한 번 더 내린다
+            if root.state() != "iconic":
+                root.iconify()
+
+        for wait in (50, 600):
+            root.after(wait, lower)
     root.mainloop()

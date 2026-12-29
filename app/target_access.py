@@ -172,6 +172,11 @@ def cursor_style(preview=False):
             "size": CFG["cursor_size"], "alpha": CFG["cursor_alpha"], "preview": preview}
 
 
+def standby_state(dev):
+    """한동안 안 쓰면 시계를 띄울지. 보조 모니터로 쓰는 기기에는 띄우지 않는다. 모르는 옛 앱은 무시한다."""
+    return {"t": "standby", "on": CFG["standby"] and dev["mode"] != "monitor", "sec": 300}
+
+
 class AccessTarget:
     def __init__(self, dev, on_state, on_edge, code=None):
         self.dev = dev
@@ -198,6 +203,10 @@ class AccessTarget:
     def style(self):
         """커서 설정이 바뀌면 바로 보낸다 (태블릿에 잠깐 보여 준다)."""
         self._send(cursor_style(preview=True))
+
+    def standby(self, show=False):
+        """시계 화면 설정이 바뀌었다. show 면 지금 바로 띄워 보여 준다."""
+        self._send({"t": "standby", "show": True} if show else standby_state(self.dev))
 
     def send_clip(self, text):
         self._send({"t": "clip", "s": text})
@@ -330,6 +339,7 @@ class AccessTarget:
                 self.q.get_nowait()
 
             self.q.put(cursor_style())
+            self.q.put(standby_state(self.dev))
 
             # TLS 소켓을 두 스레드가 동시에 쓰지 않도록 한 스레드에서 번갈아 처리한다
             if self.stopping.is_set():
