@@ -390,7 +390,15 @@ def run(ctl, ui_q):
     code = entry(line, 130, "6자리 코드")
     code.pack(side="left")
 
+    def save_host(_event=None):
+        dev = selected()
+        if host.get().strip() != dev["host"]:
+            dev["host"] = host.get().strip()
+            save_config()
+        root.focus_set()
+
     def do_pair(_event=None):
+        save_host()
         if code.get().strip():
             ctl.pair(CFG["selected"], code.get())
             fill_entry(code, "")
@@ -400,6 +408,11 @@ def run(ctl, ui_q):
     button(line, "연결", do_pair, primary=True).pack(side="left", padx=8)
     pair_hint = label(line, "", MUTED, SMALL)
     pair_hint.pack(side="left")
+    line = field(pair_box, "주소")
+    host = entry(line, 220, "자동 검색 (VPN이면 태블릿 IP)")
+    host.pack(side="left")
+    host.bind("<Return>", save_host)
+    button(line, "저장", save_host).pack(side="left", padx=8)
 
     # ---- 해상도 (모든 방식)와 보조 모니터
     size_box = box(extra)
@@ -642,6 +655,7 @@ def run(ctl, ui_q):
         heading.configure(text=title(dev))
         fill_entry(alias, dev["alias"])
         fill_entry(code, "")
+        fill_entry(host, dev["host"])
         modes.set(MODE_NAMES[kind])
         about.configure(text=next(text for key, _, text in MODES if key == kind))
         pair_hint.configure(text="바꿀 때만 입력" if dev["token"] else "태블릿 앱에 표시됨")
