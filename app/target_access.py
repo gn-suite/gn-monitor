@@ -63,7 +63,7 @@ CLOSED_TEXT = "태블릿에서 GN Monitor 앱 화면을 열어 둔 채로 코드
 
 
 def busy_text(name):
-    return f"다른 PC({name})가 쓰는 중입니다. '연결'을 누르면 이 PC로 가져옵니다" if name else "태블릿에서 연결을 꺼 두었습니다. '연결'을 누르면 다시 잇습니다"
+    return f"다른 PC({name})가 쓰는 중입니다. '연결'을 누르면 이 PC로 가져옵니다" if name else "태블릿에서 연결을 끊었습니다. '연결'을 누르면 다시 잇습니다"
 
 
 def _open(ip, want):
@@ -167,6 +167,31 @@ def connect(dev, code=None, **extra):
     if closed:
         raise Closed
     return None
+
+
+def ask_off(dev):
+    """연결을 끊어 둔 태블릿의 앱에 그렇다고 알린다. 알린 뒤에 앱에서 다시 연결을 눌렀으면 True"""
+    def candidates():
+        if dev["ip"]:
+            yield dev["ip"]
+        yield from (ip for ip in list(discover(host=dev["host"]))[:12] if ip != dev["ip"])
+
+    for ip in candidates():
+        found = _open(ip, dev["fp"])
+        if not found:
+            continue
+        sock = found[1]
+        try:
+            if not dev["off"]:
+                return False
+            answer = _hello(sock, {"token": dev["token"], "off": not dev["told"], "pc": socket.gethostname(), "pcid": CFG["pc_id"]})
+            if not dev["told"] and "want" in answer and dev["off"]:
+                dev["told"] = True
+                save_config()
+            return bool(answer.get("want"))
+        finally:
+            sock.close()
+    return False
 
 
 def cursor_style(preview=False):
@@ -327,10 +352,12 @@ class AccessTarget:
         except Busy as e:
             self.busy, self.status = True, busy_text(str(e))
             return
-        self.busy = False
         if not found:
+            if self.busy:           # 끊어 둔 채로 꺼진 태블릿이다
+                return
             self.status = "태블릿 앱을 찾지 못함 (GN Monitor 접근성이 켜져 있나요?)"
             return
+        self.busy = False
         self.code = None
         ip, sock, answer = found
         try:
@@ -383,12 +410,14 @@ class AccessTarget:
                 sock.sendall(b'{"t":"ping"}\n')
                 last_ping = now
             # 캡처처럼 큰 것을 받는 중에도 마우스가 멈추지 않게 조금씩 받는다
+            closed = False
             for _ in range(16):
                 if not (sock.pending() or select.select([sock], [], [], 0)[0]):
                     break
                 data = sock.recv(65536)
                 if not data:
-                    raise ConnectionError("태블릿이 연결을 닫음")
+                    closed = True       # 끊기 직전에 보낸 말이 있으면 그것부터 읽는다
+                    break
                 buf += data
                 last_pong = now
             if len(buf) > 80_000_000:
@@ -400,10 +429,16 @@ class AccessTarget:
                     share.receive(self, reply)
                 if reply.get("t") == "screen":
                     set_screen(self.dev, int(reply["w"]), int(reply["h"]))
+                if reply.get("t") == "off":     # 태블릿 앱에서 끊거나 다른 PC 를 골랐다
+                    log.info("태블릿 앱에서 연결을 끊음")
+                    self.busy, self.status = True, busy_text(str(reply.get("to") or ""))
+                    return
                 if reply.get("t") == "edge":
                     if reply.get("to"):
                         self.on_hop(str(reply["to"]), float(reply.get("f", 0.5)))
                     else:
                         self.on_edge(float(reply.get("f", 0.5)))
+            if closed:
+                raise ConnectionError("태블릿이 연결을 닫음")
             if now - last_pong > 12:
                 raise ConnectionError("응답 없음")

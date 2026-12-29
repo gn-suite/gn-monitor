@@ -16,10 +16,10 @@ import display
 import effect
 import share
 import ui
-from common import CFG, VERSION, log, title
+from common import CFG, VERSION, log, save_config, title
 from keymap import VK_END, VK_F12
 from layout import HOME, across, beside, doors, host_of, pace, place_on, size_of
-from target_access import AccessTarget, taking
+from target_access import AccessTarget, ask_off, taking
 from target_debug import DebugTarget
 from target_monitor import MonitorTarget
 from updater import version_tuple
@@ -85,6 +85,7 @@ class Controller:
         self.remote_down = set()
         self.lock = threading.RLock()
         self.starting = threading.RLock()
+        self.parted = threading.Event()     # 방금 연결을 끊었다
 
     # ---- 태블릿 연결
     def device(self, ident):
@@ -100,6 +101,7 @@ class Controller:
         dev = self.device(ident)
         if not dev or dev["off"]:
             return
+        dev["told"] = False
         cls = {"access": AccessTarget, "monitor": MonitorTarget}.get(dev["mode"], DebugTarget)
         mine = []       # 이미 바꿔치운 연결이 뒤늦게 보내는 소식은 무시한다
 
@@ -124,6 +126,34 @@ class Controller:
         with self.starting:
             taking.discard(ident)
             self.stop(ident)
+        self.parted.set()
+
+    def watch_off(self):
+        """끊어 둔 태블릿의 앱에도 끊겼다고 알리고, 앱에서 연결을 누르면 다시 잇는다."""
+        asking = set()
+
+        def ask(dev):
+            try:
+                if ask_off(dev):
+                    with self.starting:
+                        if dev["off"] and self.device(dev["id"]) is dev:
+                            log.info("%s: 태블릿 앱에서 연결을 누름", title(dev))
+                            dev["off"] = False
+                            save_config()
+                            self._start(dev["id"], None)
+            except (OSError, ValueError) as e:
+                log.info("%s 에 끊김을 알리지 못함: %s", title(dev), e)
+            finally:
+                asking.discard(dev["id"])
+
+        while True:
+            self.parted.wait(3)
+            self.parted.clear()
+            for dev in list(CFG["devices"]):
+                # 1.1.15 보다 오래된 앱은 이 물음을 연결로 알아듣는다
+                if dev["off"] and dev["token"] and dev["id"] not in asking and version_tuple(dev["app"]) >= (1, 1, 15):
+                    asking.add(dev["id"])
+                    threading.Thread(target=ask, args=(dev,), daemon=True).start()
 
     def stop(self, ident):
         self.leave(ident)

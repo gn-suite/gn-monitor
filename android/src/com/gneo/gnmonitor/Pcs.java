@@ -98,7 +98,16 @@ final class Pcs {
     }
 
     static void use(SharedPreferences p, String id) {
-        p.edit().putString("use", id).apply();
+        p.edit().putString("use", id).remove("left").apply();
+    }
+
+    /** PC 쪽에서 연결을 끊었다. 앱에서 끊은 것과 달리 다른 PC 가 이어받아도 된다. */
+    static void left(SharedPreferences p, String id) {
+        p.edit().putString("use", "").putString("left", id).apply();
+    }
+
+    static String left(SharedPreferences p) {
+        return p.getString("left", "");
     }
 
     static String nameOf(SharedPreferences p, String id) {

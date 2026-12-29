@@ -253,6 +253,14 @@ public class AgentService extends AccessibilityService {
                 write(s, "{\"ok\":false}");
                 return;
             }
+            if (hello.has("off")) {         // PC 에서 연결을 끊어 두었다. true 면 방금 끊었고, false 면 앱에서 다시 연결을 눌렀는지 묻는 것이다
+                if (hello.optBoolean("off") && (pc.id.equals(Pcs.using(prefs())) || connected(pc.id))) {
+                    choose("");
+                    Pcs.left(prefs(), pc.id);
+                }
+                write(s, new JSONObject().put("ok", false).put("want", pc.id.equals(Pcs.using(prefs()))).toString());
+                return;
+            }
             if (!allowed(pc, hello.optBoolean("take") || hello.has("pair"))) {
                 // 이 답을 모르는 옛 PC 프로그램은 페어링이 풀린 줄 알게 되므로 그냥 끊는다
                 if (hello.has("pc")) {
@@ -396,7 +404,7 @@ public class AgentService extends AccessibilityService {
         String using = Pcs.using(prefs());
         if (pc.id.equals(using)) return true;
         boolean idle = !using.isEmpty() && client == null && SystemClock.uptimeMillis() - lastSeen > IDLE_MS;
-        if (!take && !idle) return false;
+        if (!take && !idle && Pcs.left(prefs()).isEmpty()) return false;
         choose(pc.id);
         return true;
     }
@@ -412,7 +420,11 @@ public class AgentService extends AccessibilityService {
         lastSeen = SystemClock.uptimeMillis();
         if (!connected(id)) {
             SSLSocket old = client;
+            String now = Pcs.nameOf(prefs(), id);
             new Thread(() -> {
+                try {       // 끊긴 까닭을 알려 줘야 PC 도 바로 끊김으로 보여 준다
+                    if (old != null) write(old, new JSONObject().put("t", "off").put("to", now).toString());
+                } catch (Exception ignored) { }
                 close(old);
                 MonitorActivity.stopAll();
             }).start();

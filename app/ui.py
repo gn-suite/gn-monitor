@@ -697,6 +697,8 @@ def run(ctl, ui_q):
 
     def describe():
         dev = selected()
+        if not linked(dev):
+            return where.configure(text=f"{title(dev)}: 연결하면 여기에 나옵니다")
         hint = "이 자리에 보조 화면이 붙습니다" if dev["mode"] == "monitor" else "초록 선에서 마우스를 밀면 넘어갑니다"
         host = host_of(dev)
         if host:
@@ -711,8 +713,12 @@ def run(ctl, ui_q):
         if dev["mode"] == "monitor":
             restart_monitor()
 
+    def linked(dev):
+        """연결을 끊었거나 태블릿이 이 PC 를 쓰지 않으면 배치에서 뺀다. 잠깐 안 잡히는 것은 그대로 둔다."""
+        return not dev["off"] and not getattr(ctl.targets.get(dev["id"]), "busy", False)
+
     scale = ctk.ScalingTracker.get_window_scaling(root)
-    layout = Layout(place, apply_layout, select_device,
+    layout = Layout(place, apply_layout, select_device, linked,
                     {"bg": PANEL, "field": DEEP, "monitor": "#3b3e45", "line": "#4a4d55", "text": SOFT, "accent": ACCENT,
                      "other": "#33507f", "ok": OK}, font=(family, -round(12 * scale), "bold"),
                     width=round(460 * scale), height=round(340 * scale))
@@ -888,7 +894,7 @@ def run(ctl, ui_q):
     def paint_status():
         for dev in CFG["devices"]:
             target = ctl.targets.get(dev["id"])
-            text = target.status if target else "연결을 끊어 두었습니다" if dev["off"] else ""
+            text = target.status if target else "연결을 끊었습니다. '연결'을 누르면 다시 잇습니다" if dev["off"] else ""
             busy = getattr(target, "busy", False)
             if busy and dev["mode"] == "debug":
                 text = target.fx.status
@@ -903,13 +909,13 @@ def run(ctl, ui_q):
             seen[dev["id"]] = now
             good = healthy(text)
             _, mark, _, kind = row_parts[dev["id"]]
-            mark.configure(text_color=MUTED if dev["off"] else ACCENT if using else OK if good else WARN)
+            mark.configure(text_color=MUTED if dev["off"] or busy else ACCENT if using else OK if good else WARN)
             kind.configure(text="제어 중" if using else "앱 업데이트 필요" if app_old(dev) else kind_text(dev),
                            text_color=ACCENT if using else WARN if app_old(dev) else MUTED)
             if dev["id"] == CFG["selected"]:
                 link.configure(text="연결" if dev["off"] or busy else "연결 끊기")
-                if dev["off"]:
-                    pill.configure(text="꺼짐", text_color=MUTED, fg_color=DEEP)
+                if dev["off"] or busy:
+                    pill.configure(text="끊김", text_color=MUTED, fg_color=DEEP)
                 elif using:
                     pill.configure(text="제어 중", text_color="white", fg_color=ACCENT)
                 else:
@@ -976,6 +982,7 @@ def run(ctl, ui_q):
         ctl.start(dev["id"])
     show_device()
     threading.Thread(target=ctl.hook_thread, daemon=True).start()
+    threading.Thread(target=ctl.watch_off, daemon=True).start()
     root.after(30, poll)
     if FROZEN:
         root.after(8000, periodic)

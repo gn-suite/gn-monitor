@@ -204,11 +204,13 @@ class MonitorTarget:
             self._detach()
             self.busy, self.status = True, busy_text(str(e))
             return
-        self.busy = False
         if not found:
             self._detach()
+            if self.busy:
+                return
             self.status = "태블릿 앱을 찾지 못함 (GN Monitor 접근성이 켜져 있나요?)"
             return
+        self.busy = False
         self.code = None
         ip, sock, answer = found
         connected = False

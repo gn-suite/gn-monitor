@@ -118,7 +118,8 @@ public class MainActivity extends Activity {
         List<Pcs.Pc> list = Pcs.all(p);
         String using = Pcs.using(p);
         pcCard.setVisibility(service == null || list.isEmpty() ? View.GONE : View.VISIBLE);
-        StringBuilder now = new StringBuilder(using);
+        String left = Pcs.left(p);
+        StringBuilder now = new StringBuilder(using).append('|').append(left);
         for (Pcs.Pc pc : list) now.append('|').append(pc.id).append(pc.name).append(service != null && service.connected(pc.id));
         if (service == null || now.toString().equals(shown)) return;
         shown = now.toString();
@@ -138,7 +139,7 @@ public class MainActivity extends Activity {
             name.setGravity(Gravity.START);
             name.setSingleLine(true);
             TextView state = text(13, MUTED, false);
-            state.setText(connected ? "연결됨" : chosen ? "PC를 기다리는 중" : "연결 안 함");
+            state.setText(connected ? "연결됨" : chosen ? "PC를 기다리는 중" : pc.id.equals(left) ? "PC에서 연결을 끊었습니다" : "연결 끊김");
             state.setGravity(Gravity.START);
             names.addView(name);
             names.addView(state);
