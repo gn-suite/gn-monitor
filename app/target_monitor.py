@@ -18,7 +18,8 @@ AUD = b"\x00\x00\x00\x01\x09"
 ENCODERS = {
     "h264_nvenc": ["-preset", "p1", "-tune", "ull", "-rc", "cbr", "-zerolatency", "1", "-delay", "0"],
     "h264_qsv": ["-preset", "veryfast", "-async_depth", "1"],
-    "h264_amf": ["-usage", "ultralowlatency", "-quality", "speed"],
+    # 기본 비트레이트 조절은 2분쯤 지나면 바뀐 부분을 뭉갠 채로 보낸다
+    "h264_amf": ["-usage", "ultralowlatency", "-quality", "speed", "-rc", "vbr_latency"],
     "libx264": ["-preset", "ultrafast", "-tune", "zerolatency"],
 }
 
