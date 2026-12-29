@@ -283,6 +283,8 @@ public class MonitorActivity extends Activity implements SurfaceHolder.Callback 
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(format, target, null, 0);
             codec.start();
+            // 알려 주지 않으면 90Hz 화면에서 45fps 로 나올 수 있다
+            if (Build.VERSION.SDK_INT >= 30) target.setFrameRate(60, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
             DataInputStream in = new DataInputStream(s.in);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             byte[] frame = new byte[1 << 20];
